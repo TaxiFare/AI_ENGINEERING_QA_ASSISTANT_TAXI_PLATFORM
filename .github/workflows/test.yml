@@ -9,5 +9,18 @@ jobs:
         with:
           version: "0.9.5"
       - run: uv sync --frozen --all-groups
-      - run: uv run --no-sync pytest -q --cov --cov-report=term
+      - run: uv run --no-sync pytest -q tests --cov --cov-report=term
       - run: cp .env.example .env && docker compose config --quiet
+
+  assistant-test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: qa_assistant
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.9.5"
+      - run: uv sync --frozen --all-groups
+      - run: uv run --no-sync pytest -q tests

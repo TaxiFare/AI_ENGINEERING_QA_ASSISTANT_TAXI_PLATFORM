@@ -1,0 +1,88 @@
+services:
+  auth:
+    build:
+      context: .
+      dockerfile: src/api/authentification/Dockerfile.auth
+    environment:
+      DEV_AUTH_USERNAME: "${DEV_AUTH_USERNAME:-}"
+      DEV_AUTH_PASSWORD: "${DEV_AUTH_PASSWORD:-}"
+      AUTH_DATABASE_PATH: "/data/users.sqlite3"
+    volumes:
+      - auth_data:/data
+    ports:
+      - "8001:8001"
+    networks:
+      - app_network
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/openapi.json', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  main:
+    build:
+      context: .
+      dockerfile: src/api/assistant/Dockerfile.main
+    ports:
+      - "8000:8000"
+    depends_on:
+      auth:
+        condition: service_healthy
+    networks:
+      - app_network
+    env_file:
+      - .env
+    environment:
+      AUTH_URL: "http://auth:8001"
+      CHECKPOINT_DATABASE_PATH: "/data/checkpoints.sqlite3"
+    volumes:
+      - history_data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/openapi.json', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  streamlit:
+    build:
+      context: .
+      dockerfile: src/Dockerfile.streamlit
+    ports:
+      - "8501:8501"
+    depends_on:
+      auth:
+        condition: service_healthy
+      main:
+        condition: service_healthy
+    environment:
+      AUTH_URL: "http://auth:8001"
+      API_URL: "http://main:8000"
+    networks:
+      - app_network
+
+  tests:
+    profiles:
+      - test
+    build:
+      context: .
+      dockerfile: Dockerfile.test
+    depends_on:
+      auth:
+        condition: service_healthy
+      main:
+        condition: service_healthy
+    environment:
+      RUN_CONTAINER_TESTS: "true"
+      RUN_LLM_CONTAINER_TESTS: "${RUN_LLM_CONTAINER_TESTS:-false}"
+      AUTH_URL: "http://auth:8001"
+      API_URL: "http://main:8000"
+    networks:
+      - app_network
+
+networks:
+  app_network:
+    driver: bridge
+
+volumes:
+  auth_data:
+  history_data:
