@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -6,6 +7,9 @@ import requests
 import streamlit as st
 import streamlit_ace
 from streamlit.testing.v1 import AppTest
+
+
+APP_PATH = str(Path(__file__).resolve().parents[1] / "src" / "app.py")
 
 
 class Response:
@@ -84,7 +88,7 @@ def login(app):
 
 
 def test_registration_and_login(api):
-    app = AppTest.from_file("../src/app.py").run()
+    app = AppTest.from_file(APP_PATH).run()
     app.text_input(key="signup_username").set_value("alice")
     app.text_input(key="signup_password").set_value("secure-password")
     app.text_input[4].set_value("wrong")
@@ -121,7 +125,7 @@ def test_registration_and_login(api):
 def test_feature_forms_send_authenticated_requests(
     api, page, endpoint, field, editor_key
 ):
-    app = AppTest.from_file("../src/app.py").run()
+    app = AppTest.from_file(APP_PATH).run()
     login(app)
     app.radio[0].set_value(page).run()
     code = "def example():\n    return 1"
@@ -152,7 +156,7 @@ def test_feature_forms_send_authenticated_requests(
     ],
 )
 def test_feature_input_persists_until_cleared(api, page, editor_key):
-    app = AppTest.from_file("../src/app.py").run()
+    app = AppTest.from_file(APP_PATH).run()
     login(app)
     app.radio[0].set_value(page).run()
     submitted_code = "def example():\n    return 1"
@@ -182,7 +186,7 @@ def test_feature_input_persists_until_cleared(api, page, editor_key):
 
 
 def test_feature_inputs_are_independent(api):
-    app = AppTest.from_file("../src/app.py").run()
+    app = AppTest.from_file(APP_PATH).run()
     login(app)
     app.text_area(key="analysis_code").set_value("analysis input").run()
     app.radio[0].set_value("Test generation").run()
@@ -240,7 +244,7 @@ def test_generated_test_displays_escaped_line_breaks(
         return respond(url, json, headers, timeout)
 
     api.side_effect = escaped_result
-    app = AppTest.from_file("../src/app.py").run()
+    app = AppTest.from_file(APP_PATH).run()
     login(app)
     app.radio[0].set_value(page).run()
     app.text_area(key=editor_key).set_value("def add(a, b): return a + b")
@@ -260,7 +264,7 @@ def test_generated_test_preserves_python_string_escapes(api):
         return respond(url, json, headers, timeout)
 
     api.side_effect = test_result
-    app = AppTest.from_file("../src/app.py").run()
+    app = AppTest.from_file(APP_PATH).run()
     login(app)
     app.radio[0].set_value("Test generation").run()
     app.text_area(key="/generate_test_code").set_value("def newline(): return ''")
@@ -280,7 +284,7 @@ def test_generated_test_preserves_string_escapes_with_escaped_line_breaks(api):
         return respond(url, json, headers, timeout)
 
     api.side_effect = test_result
-    app = AppTest.from_file("../src/app.py").run()
+    app = AppTest.from_file(APP_PATH).run()
     login(app)
     app.radio[0].set_value("Test generation").run()
     app.text_area(key="/generate_test_code").set_value("def newline(): return ''")
@@ -310,7 +314,7 @@ def test_generated_test_displays_mixed_line_breaks(api):
         return respond(url, json, headers, timeout)
 
     api.side_effect = test_result
-    app = AppTest.from_file("../src/app.py").run()
+    app = AppTest.from_file(APP_PATH).run()
     login(app)
     app.radio[0].set_value("Test generation").run()
     app.text_area(key="/generate_test_code").set_value("def add(a, b): return a + b")
@@ -353,7 +357,7 @@ def test_generated_test_displays_mixed_line_breaks_with_comments(api):
         return respond(url, json, headers, timeout)
 
     api.side_effect = test_result
-    app = AppTest.from_file("../src/app.py").run()
+    app = AppTest.from_file(APP_PATH).run()
     login(app)
     app.radio[0].set_value("Test generation").run()
     app.text_area(key="/generate_test_code").set_value("def add(a, b): return a + b")
@@ -405,7 +409,7 @@ def test_explanation_displays_escaped_markdown(api, page, encoding):
 
     serialized_result = json.dumps({"explanation": escaped})
     api.side_effect = test_result
-    app = AppTest.from_file("../src/app.py").run()
+    app = AppTest.from_file(APP_PATH).run()
     login(app)
     app.radio[0].set_value(page).run()
     if page == "History":
@@ -444,7 +448,7 @@ def test_explanation_code_blocks(api, explanation, expected):
         return respond(url, json, headers, timeout)
 
     api.side_effect = test_result
-    app = AppTest.from_file("../src/app.py").run()
+    app = AppTest.from_file(APP_PATH).run()
     login(app)
     app.radio[0].set_value("Test explanation").run()
     app.text_area(key="/explain_test_code").set_value("def test_example(): pass")
@@ -482,7 +486,7 @@ def test_history_formats_escaped_test_code(api, encoding):
 
     serialized_result = json.dumps({"test": escaped})
     api.side_effect = history_response
-    app = AppTest.from_file("../src/app.py").run()
+    app = AppTest.from_file(APP_PATH).run()
     login(app)
     app.radio[0].set_value("History").run()
     app.selectbox[0].set_value("Test generation").run()
@@ -493,7 +497,7 @@ def test_history_formats_escaped_test_code(api, encoding):
 
 
 def test_chat_and_history_use_correct_session(api):
-    app = AppTest.from_file("../src/app.py").run()
+    app = AppTest.from_file(APP_PATH).run()
     login(app)
     app.radio[0].set_value("Chat").run()
     assert api.call_args.kwargs["json"] == {
@@ -540,7 +544,7 @@ def test_history_groups_each_request_with_its_response(api, history_type):
         return respond(url, json, headers, timeout)
 
     api.side_effect = history_response
-    app = AppTest.from_file("../src/app.py").run()
+    app = AppTest.from_file(APP_PATH).run()
     login(app)
     app.radio[0].set_value("History").run()
     app.selectbox[0].set_value(history_type).run()
@@ -600,7 +604,7 @@ def test_pipeline_history_keeps_each_record_in_one_entry(api):
         return respond(url, json, headers, timeout)
 
     api.side_effect = history_response
-    app = AppTest.from_file("../src/app.py").run()
+    app = AppTest.from_file(APP_PATH).run()
     login(app)
     app.radio[0].set_value("History").run()
     app.selectbox[0].set_value("Pipeline").run()
@@ -643,7 +647,7 @@ def test_history_displays_timestamp_without_changing_raw_content(api, history_ty
         return respond(url, json, headers, timeout)
 
     api.side_effect = history_response
-    app = AppTest.from_file("../src/app.py").run()
+    app = AppTest.from_file(APP_PATH).run()
     login(app)
     app.radio[0].set_value("History").run()
     app.selectbox[0].set_value(history_type).run()
@@ -688,7 +692,7 @@ def test_history_sorts_entries_by_timestamp_newest_first(api, history_type):
         return respond(url, json, headers, timeout)
 
     api.side_effect = history_response
-    app = AppTest.from_file("../src/app.py").run()
+    app = AppTest.from_file(APP_PATH).run()
     login(app)
     app.radio[0].set_value("History").run()
     app.selectbox[0].set_value(history_type).run()
@@ -724,7 +728,7 @@ def test_pipeline_history_formats_complete_result(api):
         return respond(url, json, headers, timeout)
 
     api.side_effect = history_response
-    app = AppTest.from_file("../src/app.py").run()
+    app = AppTest.from_file(APP_PATH).run()
     login(app)
     app.radio[0].set_value("History").run()
     app.selectbox[0].set_value("Pipeline").run()
@@ -774,7 +778,7 @@ def test_pipeline_history_reports_invalid_records(api, record, error):
         return respond(url, json, headers, timeout)
 
     api.side_effect = history_response
-    app = AppTest.from_file("../src/app.py").run()
+    app = AppTest.from_file(APP_PATH).run()
     login(app)
     app.radio[0].set_value("History").run()
     app.selectbox[0].set_value("Pipeline").run()
@@ -827,7 +831,7 @@ def test_history_formats_structured_results(api, history_type, prefix, result):
 
     serialized_result = json.dumps(result)
     api.side_effect = history_response
-    app = AppTest.from_file("../src/app.py").run()
+    app = AppTest.from_file(APP_PATH).run()
     login(app)
     app.radio[0].set_value("History").run()
     app.selectbox[0].set_value(history_type).run()
@@ -863,7 +867,7 @@ def test_history_reports_invalid_structured_result(api):
         return respond(url, json, headers, timeout)
 
     api.side_effect = history_response
-    app = AppTest.from_file("../src/app.py").run()
+    app = AppTest.from_file(APP_PATH).run()
     login(app)
     app.radio[0].set_value("History").run()
     app.selectbox[0].set_value("Test generation").run()
@@ -874,7 +878,7 @@ def test_history_reports_invalid_structured_result(api):
 
 
 def test_service_errors_and_expired_token_are_visible(api):
-    app = AppTest.from_file("../src/app.py").run()
+    app = AppTest.from_file(APP_PATH).run()
     login(app)
     api.side_effect = requests.ConnectionError("unavailable")
     app.text_area[0].set_value("x = 1")
@@ -902,7 +906,7 @@ def test_invalid_test_generation_input_shows_api_error(api):
         return respond(url, json, headers, timeout)
 
     api.side_effect = reject_invalid_function
-    app = AppTest.from_file("../src/app.py").run()
+    app = AppTest.from_file(APP_PATH).run()
     login(app)
     app.radio[0].set_value("Test generation").run()
     app.text_area(key="/generate_test_code").set_value("dfgfdgfd")
@@ -926,7 +930,7 @@ def test_pipeline_displays_analysis_when_pipeline_stops_early(api):
         return respond(url, json, headers, timeout)
 
     api.side_effect = early_result
-    app = AppTest.from_file("../src/app.py").run()
+    app = AppTest.from_file(APP_PATH).run()
     login(app)
     app.radio[0].set_value("Complete pipeline").run()
     app.text_area[0].set_value("x = 1")
@@ -952,7 +956,7 @@ def test_chat_loads_existing_history(api):
         return respond(url, json, headers, timeout)
 
     api.side_effect = existing_history
-    app = AppTest.from_file("../src/app.py").run()
+    app = AppTest.from_file(APP_PATH).run()
     login(app)
     app.radio[0].set_value("Chat").run()
     assert not app.exception

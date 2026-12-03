@@ -61,13 +61,17 @@ Three levels, from the cheapest to the most realistic:
 | --- | --- | --- | --- |
 | Unit | Python only | `tests/` | `make test` |
 | Integration | Real dependencies started for the test (for example PostgreSQL, an MLflow registry) | to be written | to be defined by the team |
-| End-to-end | The running platform (`make up`) with a champion | `tests/test_integration.py` (marker `e2e`) | `uv run --no-sync pytest -m e2e` |
+| End-to-end | The running platform (`make up`) with a champion | `tests/test_integration.py` (marker `e2e`) | `uv run --no-sync pytest tests -m e2e` |
 
 ```bash
 uv sync --frozen --all-groups
 make test        # end-to-end tests are skipped when the platform is not running
 make coverage    # same, with branch coverage of services/
 ```
+
+These commands test TaxiFare only. The QA Assistant has a separate Python 3.13
+environment and test suite; see [its testing instructions](qa_assistant/README.md#testing).
+CI runs both suites independently.
 
 Baseline of the shipped suite (`v1.0`): 4 unit tests pass, 2 end-to-end tests are skipped without the platform, and branch coverage of `services/` is **43%** (`prediction_api` 60%, `flow` 40%, `taxi_validation` 67%, `bootstrap` and `init_bucket` 0%).
 

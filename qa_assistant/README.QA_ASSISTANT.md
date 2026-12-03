@@ -10,6 +10,130 @@ optimal, the pipeline generates and explains tests; otherwise, it returns the
 analysis only. Model responses may vary and generated code should be reviewed
 before use.
 
+## Project structure
+
+The tree below shows the project structure, excluding `.gitkeep` placeholders.
+
+```text
+qa_assistant/
+├── .dockerignore
+├── .env.example                         # Assistant configuration template
+├── .gitignore
+├── .python-version
+├── .vscode/
+│   └── settings.json
+├── Dockerfile.test
+├── Makefile
+├── README.QA_ASSISTANT.md
+├── docker-compose.yml
+├── docs/
+│   └── data/
+│       ├── draft_roadmap.md
+│       ├── evaluation_sets/
+│       │   └── reference_cases.csv
+│       ├── project_brief.md
+│       ├── proposals/
+│       │   ├── original_brief.pdf
+│       │   ├── proposal_salar_01.12.md
+│       │   └── proposal_serhat_25.11.md
+│       ├── source_documents/
+│       │   ├── team_context.md
+│       │   └── user_stories.md
+│       └── tabular_data/
+│           ├── bug_history.csv
+│           ├── module_test_map.csv
+│           └── tickets.csv
+├── evaluation/                          # Reserved for evaluation scripts and results
+├── monitoring/                          # Reserved for monitoring configuration
+├── pyproject.toml
+├── qa_assistant.code-workspace
+├── src/
+│   ├── Dockerfile.streamlit
+│   ├── adapters/                        # Reserved for external service integrations
+│   │   ├── github/
+│   │   ├── jira/
+│   │   └── slack/
+│   ├── agents/                          # Analysis, chat, and test agents
+│   │   ├── analyze_agent.py
+│   │   ├── chat_agent.py
+│   │   ├── explain_agent.py
+│   │   └── generate_agent.py
+│   ├── api/
+│   │   ├── assistant/                   # Assistant API service
+│   │   │   ├── Dockerfile.main
+│   │   │   ├── main.py
+│   │   │   └── requirements.txt
+│   │   └── authentification/            # Authentication API service
+│   │       ├── Dockerfile.auth
+│   │       ├── auth.py
+│   │       └── requirements.txt
+│   ├── app.py                           # Streamlit entry point
+│   ├── core/
+│   │   ├── chains.py
+│   │   ├── llm.py
+│   │   └── schemas.py
+│   ├── memory/
+│   │   └── memory.py
+│   ├── prompts/
+│   │   └── prompts.py
+│   ├── rag/                             # Reserved for retrieval-augmented generation
+│   ├── requirements.txt
+│   ├── streamlit_ui/
+│   │   ├── __init__.py
+│   │   ├── api.py
+│   │   ├── auth.py
+│   │   ├── chat.py
+│   │   ├── features.py
+│   │   ├── history.py
+│   │   └── render.py
+│   └── workflow/                        # Reserved for workflow orchestration
+├── tests/
+│   ├── conftest.py
+│   ├── demo.py
+│   ├── test_assistant_api.py
+│   ├── test_auth_api.py
+│   ├── test_chat_agent.py
+│   ├── test_container_integration.py
+│   ├── test_full_pipeline.py
+│   ├── test_history_timestamps.py
+│   ├── test_input_validation.py
+│   ├── test_persistence.py
+│   ├── test_prompts.py
+│   ├── test_schemas.py
+│   ├── test_service_auth.py
+│   └── test_streamlit_app.py
+└── uv.lock
+```
+
+## VS Code workspace
+
+Open [qa_assistant.code-workspace](./qa_assistant.code-workspace) in VS Code
+using **File > Open Workspace from File**, or run this from the repository root
+if the `code` command is available:
+
+```bash
+code qa_assistant/qa_assistant.code-workspace
+```
+
+The workspace opens `qa_assistant/` as its root, rather than the entire
+repository. When using it:
+
+- A new integrated terminal normally starts in `qa_assistant/`; verify with
+  `pwd` and return to that directory if you have changed it. Terminal settings
+  can override the starting directory.
+- Run this README's commands from that directory. For example, `make tests`
+  uses the assistant's Makefile and `uv run pytest tests` uses its project.
+- Paths relative to the workspace root do not need a `qa_assistant/` prefix:
+  use `src/app.py` or `tests/test_schemas.py`, not
+  `qa_assistant/src/app.py`. Relative paths in a terminal resolve from its
+  current directory, which may change after `cd`.
+- The repository root is the parent directory (`..`), so its files are outside
+  the workspace Explorer. For example, its Makefile is `../Makefile`; it is
+  separate from the assistant's Makefile.
+- For local Python work, run `uv sync` from `qa_assistant/` and select the
+  resulting `.venv` interpreter in VS Code. Configure the assistant's `.env`,
+  not the repository-root `.env`; see **Configuration and deployment** below.
+
 ## Requirements
 
 - Docker with Docker Compose and `make`.
@@ -20,7 +144,11 @@ before use.
 
 ## Configuration and deployment
 
-1. From the project root, create `.env` from the template if it does not exist:
+Run the commands in this README from `qa_assistant/`, the directory containing
+this file. The repository root has a separate `.env.example` for TaxiFare; use
+the template inside `qa_assistant/` for the assistant.
+
+1. From `qa_assistant/`, create `.env` from its template if it does not exist:
 
    ```bash
    test -e .env || cp .env.example .env
@@ -47,6 +175,8 @@ before use.
    or delete an existing account.
 
    `.env` is ignored by Git. Never commit API keys, passwords, or tokens.
+   Enabling LangSmith tracing can also send application inputs and outputs to
+   LangSmith; consider their sensitivity before enabling it.
 
 3. Build and start the services:
 
@@ -59,6 +189,29 @@ before use.
    The interactive API documentation is available at
    [assistant API docs](http://localhost:8000/docs) and
    [authentication API docs](http://localhost:8001/docs).
+
+After changing `.env`, recreate the services to apply the new configuration:
+
+```bash
+docker compose up -d --force-recreate auth main streamlit
+```
+
+Recreating auth invalidates active tokens; sign in again. Persistent data is
+retained in Docker volumes.
+
+## Using the assistant
+
+After signing in, select a feature in the sidebar. For **Code analysis** or
+**Complete pipeline**, enter Python application code; for **Test generation**,
+enter a function; for **Test explanation**, enter a pytest test. Select
+**Submit** to see the result. **Chat** provides a conversational interface, and
+**History** shows previous entries for the signed-in user.
+
+The complete pipeline generates and explains tests only when its analysis marks
+the code as optimal. Use code containing a function or named lambda: if the
+analysis marks code without one as optimal, the pipeline returns HTTP 422
+instead of generating a test. Generated tests are returned as text, not run by
+the assistant; review and run them separately.
 
 ## Makefile commands
 
@@ -96,9 +249,10 @@ requests with `session_id`, use the authenticated username; chat requires
 `config.configurable.thread_id` to equal `chat:<username>`. Tokens expire after
 eight hours.
 
-Inputs are validated before model calls: invalid Python syntax returns HTTP 422;
-test generation requires a function or named lambda, test explanation requires
-a pytest test, and the complete pipeline rejects test code.
+Before model calls, invalid Python syntax returns HTTP 422; test generation
+requires a function or named lambda, test explanation requires a pytest test,
+and the complete pipeline rejects test code. The pipeline checks for a
+function or named lambda after analysis when generation is needed.
 
 ## Testing
 
@@ -118,6 +272,8 @@ RUN_LLM_CONTAINER_TESTS=true make tests
 
 These live tests call the provider and may incur costs. For local Python tests,
 install the project dependencies with `uv sync`, then run `uv run pytest tests`.
+CI runs these tests separately from the TaxiFare suite, using this project's
+Python 3.13 environment. Container and live LLM tests remain disabled in CI.
 
 ### Manual API smoke test
 
@@ -234,9 +390,10 @@ HTTP API and runs independently of the Docker services.
 ## Data and deployment notes
 
 Docker volumes `auth_data` and `history_data` retain password hashes and
-LangGraph history across container restarts and `make down`. Existing in-memory
-data is not migrated. **`docker compose down -v` deletes these volumes.** The
-application does not encrypt them; treat backups as sensitive.
+LangGraph history, including submitted content and responses, across container
+restarts and `make down`. Existing in-memory data is not migrated.
+**`docker compose down -v` deletes these volumes.** The application does not
+encrypt them; treat the volumes and backups as sensitive.
 
 Sessions remain in memory and are not shared between workers. Restarting auth
 invalidates active tokens, so users must sign in again. Outside Docker, user
@@ -249,3 +406,21 @@ empties the current editor without removing its result.
 
 The exposed ports and bearer tokens without TLS are intended for local use, not
 production deployment.
+
+## Troubleshooting
+
+- **Services do not start:** Confirm Docker is running and ports 8000, 8001,
+  and 8501 are available. Run `docker compose ps` and `make logs` to inspect
+  service status and logs. Health checks confirm the APIs respond, not that
+  model requests will succeed.
+- **Authentication fails:** An existing username returns HTTP 409 on signup.
+  An HTTP 401 may mean the credentials are invalid or the token expired or
+  was invalidated by an auth restart; sign in again. HTTP 403 on assistant
+  requests indicates a `session_id` or chat thread that does not match the
+  signed-in user.
+- **Assistant cannot reach authentication:** HTTP 503 indicates the auth
+  service could not be reached; HTTP 502 indicates an invalid or unsuccessful
+  response from it. Check the service status and logs.
+- **Model requests fail:** Check the provider key, `CHAT_MODEL`, provider
+  availability, and the assistant logs. Recreate services after changing
+  `.env`. Avoid sharing secrets or sensitive request contents when sharing logs.

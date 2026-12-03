@@ -2,7 +2,7 @@
 name = "langchain-mlops"
 version = "0.1.0"
 description = "Add your description here"
-readme = "README.md"
+readme = "README.QA_ASSISTANT.md"
 requires-python = "==3.13.*"
 dependencies = []
 
