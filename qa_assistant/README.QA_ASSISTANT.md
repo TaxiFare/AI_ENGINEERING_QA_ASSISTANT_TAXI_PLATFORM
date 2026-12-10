@@ -275,6 +275,33 @@ install the project dependencies with `uv sync`, then run `uv run pytest tests`.
 CI runs these tests separately from the TaxiFare suite, using this project's
 Python 3.13 environment. Container and live LLM tests remain disabled in CI.
 
+### TailScale connection test
+
+The [TailScale connection test](../.github/workflows/tailscale_connection_test.yml)
+runs on pull requests targeting `main`. It connects to a contributor's
+running services over Tailscale, logs in, verifies the token, and calls the
+assistant's `/analyze` endpoint. The workflow selects the host using
+`github.actor`, the account that triggered the run:
+
+| GitHub account | Repository secrets                                                      |
+| -------------- | ----------------------------------------------------------------------- |
+| `serhatgemici` | `SERHAT_TS_HOST`, `SERHAT_TS_OAUTH_CLIENT_ID`, `SERHAT_TS_OAUTH_SECRET` |
+| `salarhp`      | `SALAR_TS_HOST`, `SALAR_TS_OAUTH_CLIENT_ID`, `SALAR_TS_OAUTH_SECRET`    |
+
+Each contributor should provide their own host and Tailscale OAuth credentials
+as **repository secrets**, under **Settings > Secrets and variables > Actions**.
+The host secret is the machine's Tailscale hostname or IP address, without a
+scheme or port. The OAuth credentials must allow the runner to join the
+appropriate tailnet with `tag:ci` and reach that host.
+
+Keep the services reachable over Tailscale when the workflow runs. Never commit secret values.
+
+Only the accounts listed above are supported; adding another contributor
+requires updating the workflow's actor mapping as well as adding their
+repository secrets. GitHub does not provide repository secrets to workflows
+triggered by pull requests from forks, so this test cannot authenticate in
+that case.
+
 ### Manual API smoke test
 
 Start the services as described above. The examples below use `demo_user`;

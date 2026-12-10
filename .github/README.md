@@ -1,0 +1,1 @@
+../qa_assistant/README.QA_ASSISTANT.md
