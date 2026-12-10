@@ -1,0 +1,185 @@
+name: TailScale connection test (PR comment)
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  pull-requests: write
+  statuses: write
+
+concurrency:
+  group: tailscale-comment-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  api-tests:
+    if: >-
+      github.event.issue.pull_request &&
+      github.event.comment.body == '/test-api' &&
+      (github.actor == 'serhatgemici' || github.actor == 'salarhp')
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      PR_NUMBER: ${{ github.event.issue.number }}
+      API_HOST_OWNER: ${{ github.actor == 'serhatgemici' && 'serhat' || github.actor == 'salarhp' && 'salar' || 'unsupported' }}
+      TS_HOST: ${{ secrets[format('{0}_TS_HOST', github.actor == 'serhatgemici' && 'SERHAT' || github.actor == 'salarhp' && 'SALAR' || 'UNSUPPORTED')] }}
+      TS_OAUTH_CLIENT_ID: ${{ secrets[format('{0}_TS_OAUTH_CLIENT_ID', github.actor == 'serhatgemici' && 'SERHAT' || github.actor == 'salarhp' && 'SALAR' || 'UNSUPPORTED')] }}
+      TS_OAUTH_SECRET: ${{ secrets[format('{0}_TS_OAUTH_SECRET', github.actor == 'serhatgemici' && 'SERHAT' || github.actor == 'salarhp' && 'SALAR' || 'UNSUPPORTED')] }}
+      AUTH_PORT: "8001"
+      ASSISTANT_PORT: "8000"
+      TEST_USERNAME: default123
+
+    steps:
+      - name: Get PR head
+        id: pr
+        run: |
+          PR=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}")
+          if [ "$(jq -r '.state' <<< "$PR")" != "open" ] ||
+             [ "$(jq -r '.base.ref' <<< "$PR")" != "main" ] ||
+             [ "$(jq -r '.head.repo.full_name' <<< "$PR")" != "$GITHUB_REPOSITORY" ]; then
+            echo "Only open PRs from this repository targeting main are supported."
+            exit 1
+          fi
+          echo "sha=$(jq -r '.head.sha' <<< "$PR")" >> "$GITHUB_OUTPUT"
+
+      - name: Set pending commit status
+        id: pending
+        env:
+          PR_SHA: ${{ steps.pr.outputs.sha }}
+        run: |
+          gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${PR_SHA}" \
+            -f state=pending -f context=tailscale-api-test \
+            -f description="API test is running" \
+            -f target_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" > /dev/null
+
+      - name: Show progress in PR
+        env:
+          PR_SHA: ${{ steps.pr.outputs.sha }}
+        run: |
+          BODY=$(cat <<EOF
+          <!-- tailscale-api-test -->
+          ### API connection test: in progress
+
+          Testing commit \`${PR_SHA:0:7}\`.
+
+          [View workflow run](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})
+          EOF
+          )
+          COMMENT_ID=$(gh api --paginate \
+            "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- tailscale-api-test -->"))) | .id' \
+            | tail -n 1)
+          if [ -n "$COMMENT_ID" ]; then
+            gh api --method PATCH \
+              "repos/${GITHUB_REPOSITORY}/issues/comments/${COMMENT_ID}" \
+              -f body="$BODY" > /dev/null
+          else
+            gh api --method POST \
+              "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+              -f body="$BODY" > /dev/null
+          fi
+
+      - name: Validate selected API host owner
+        run: |
+          if [ "$API_HOST_OWNER" = "unsupported" ] ||
+             [ -z "$TS_HOST" ] || [ -z "$TS_OAUTH_CLIENT_ID" ] || [ -z "$TS_OAUTH_SECRET" ]; then
+            echo "Unsupported actor or missing Tailscale/API secrets: ${GITHUB_ACTOR}"
+            exit 1
+          fi
+
+      - name: Connect to Tailscale
+        uses: tailscale/github-action@v4
+        with:
+          oauth-client-id: ${{ env.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ env.TS_OAUTH_SECRET }}
+          tags: tag:ci
+
+      - name: Log in to Auth API
+        env:
+          TEST_PASSWORD: ${{ secrets.CAPSTONE_TEST_PASSWORD }}
+        run: |
+          RESPONSE=$(curl --fail-with-body \
+            -X POST \
+            -H "Content-Type: application/json" \
+            -d "{\"username\": \"${TEST_USERNAME}\", \"password\": \"${TEST_PASSWORD}\"}" \
+            "http://${TS_HOST}:${AUTH_PORT}/login")
+          TOKEN=$(echo "$RESPONSE" | jq -r '.access_token // .token')
+          echo "::add-mask::$TOKEN"
+          if [ -z "$TOKEN" ] || [ "$TOKEN" = "null" ]; then
+            echo "Login response did not contain a token."
+            exit 1
+          fi
+          echo "API_TOKEN=$TOKEN" >> "$GITHUB_ENV"
+
+      - name: Verify bearer token
+        run: |
+          curl --fail-with-body \
+            -H "Authorization: Bearer ${API_TOKEN}" \
+            "http://${TS_HOST}:${AUTH_PORT}/verify"
+
+      - name: Analyze code with Assistant API
+        env:
+          CODE_TO_ANALYZE: |
+            def add(a, b):
+                return a + b
+        run: |
+          jq -n --arg code "$CODE_TO_ANALYZE" --arg session_id "$TEST_USERNAME" \
+            '{code: $code, session_id: $session_id}' > payload.json
+          curl --fail-with-body -X POST -H "Content-Type: application/json" \
+            -H "Authorization: Bearer ${API_TOKEN}" --data-binary @payload.json \
+            "http://${TS_HOST}:${ASSISTANT_PORT}/analyze"
+
+      - name: Publish commit status
+        if: ${{ always() && steps.pending.outcome == 'success' }}
+        env:
+          PR_SHA: ${{ steps.pr.outputs.sha }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          if [ "$JOB_STATUS" = "success" ]; then
+            STATE=success
+          else
+            STATE=failure
+          fi
+          gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${PR_SHA}" \
+            -f state="$STATE" -f context=tailscale-api-test \
+            -f description="API test ${STATE}" \
+            -f target_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" > /dev/null
+
+      - name: Show final result in PR
+        if: ${{ always() && steps.pr.outputs.sha != '' }}
+        env:
+          PR_SHA: ${{ steps.pr.outputs.sha }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          if [ "$JOB_STATUS" = "success" ]; then
+            TITLE="passed"
+            DETAILS="The API connection check completed successfully."
+          else
+            TITLE="failed"
+            DETAILS="The API connection check failed. See the workflow run for the failing step."
+          fi
+          BODY=$(cat <<EOF
+          <!-- tailscale-api-test -->
+          ### API connection test: ${TITLE}
+
+          ${DETAILS}
+
+          Tested commit \`${PR_SHA:0:7}\`.
+
+          [View workflow run](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})
+          EOF
+          )
+          COMMENT_ID=$(gh api --paginate \
+            "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- tailscale-api-test -->"))) | .id' \
+            | tail -n 1)
+          if [ -n "$COMMENT_ID" ]; then
+            gh api --method PATCH \
+              "repos/${GITHUB_REPOSITORY}/issues/comments/${COMMENT_ID}" \
+              -f body="$BODY" > /dev/null
+          else
+            gh api --method POST \
+              "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+              -f body="$BODY" > /dev/null
+          fi
