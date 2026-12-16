@@ -405,7 +405,7 @@ that webhook.
 2. Fill in the registration form:
    - **GitHub App name:** choose a unique name, such as `taxifare-qa-assistant`.
    - **Homepage URL:** use the project repository URL, for example
-     `https://github.com/TaxiFare/AI_ENGINEERING_QA_ASSISTANT_TAXI_PLATFORM`.
+     `https://github.com/TaxiFare/TaxiFare`.
    - **Redirect URI:** leave empty. Leave wildcard matching, **Request user
      authorization (OAuth) during installation**, and **Enable Device Flow**
      disabled. Leave **Expire user authorization tokens** at its default;
