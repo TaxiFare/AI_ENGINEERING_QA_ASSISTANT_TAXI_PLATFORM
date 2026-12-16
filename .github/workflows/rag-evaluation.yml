@@ -1,0 +1,58 @@
+name: RAG retrieval evaluation
+
+on:
+  pull_request:
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  evaluate:
+    runs-on: ubuntu-latest
+    services:
+      meilisearch:
+        image: getmeili/meilisearch:v1.16
+        env:
+          MEILI_MASTER_KEY: ci-only-ephemeral-meilisearch-key
+        ports:
+          - 7700:7700
+        options: >-
+          --health-cmd "curl -fsS http://localhost:7700/health"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 12
+    defaults:
+      run:
+        working-directory: qa_assistant
+    env:
+      MEILI_KEY: ci-only-ephemeral-meilisearch-key
+      MEILI_URL_HOST: http://localhost:7700
+      SUT_CHECKOUT_PATH: ..
+      WORKFLOW_DATABASE_PATH: .data/rag-evaluation.sqlite3
+      LLM_REVIEW_ENABLED: "false"
+      LANGSMITH_TRACING: "false"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.9.5"
+      - name: Install dependencies
+        run: uv sync --frozen --all-groups
+      - name: Ingest evaluation sources
+        run: make ingest
+      - name: Evaluate live retrieval
+        run: |
+          make --silent eval-live | tee "$RUNNER_TEMP/rag-evaluation-live.txt"
+          cat "$RUNNER_TEMP/rag-evaluation-live.txt" >> "$GITHUB_STEP_SUMMARY"
+      - name: Save evaluation result
+        uses: actions/upload-artifact@v4
+        with:
+          name: rag-evaluation-live
+          path: ${{ runner.temp }}/rag-evaluation-live.txt
+          if-no-files-found: error
+          retention-days: 30

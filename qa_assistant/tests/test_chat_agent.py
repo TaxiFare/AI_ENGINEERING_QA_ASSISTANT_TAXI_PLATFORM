@@ -11,8 +11,8 @@ def test_chat_agent_returns_structured_response_and_retains_history(monkeypatch)
     monkeypatch.setenv("GROQ_API_KEY", "test-key")
     monkeypatch.setenv("LANGSMITH_TRACING", "false")
 
-    from src.agents.chat_agent import chat_agent
-    from src.core.schemas import FreeConversationResponse
+    from backend.api.assistant_api.agents.chat_agent import chat_agent
+    from backend.api.assistant_api.core.schemas import FreeConversationResponse
 
     results = [
         ChatResult(generations=[ChatGeneration(message=AIMessage(content=content))])

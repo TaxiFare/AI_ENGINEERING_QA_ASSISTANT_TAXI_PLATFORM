@@ -1,7 +1,7 @@
 import pytest
 from pydantic import ValidationError
 
-from src.core.schemas import CodeAnalysisResult
+from backend.api.assistant_api.core.schemas import CodeAnalysisResult
 
 
 @pytest.mark.parametrize("empty", ["", " \n\t"])

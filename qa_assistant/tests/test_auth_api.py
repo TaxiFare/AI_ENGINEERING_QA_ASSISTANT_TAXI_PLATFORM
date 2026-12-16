@@ -6,7 +6,8 @@ from fastapi.testclient import TestClient
 
 @pytest.fixture
 def client(monkeypatch):
-    from src.api.authentification import auth
+    from backend.api.authentication_api.routes import auth
+    from backend.api.authentication_api.main import app
 
     database = sqlite3.connect(":memory:", check_same_thread=False)
     database.execute(
@@ -15,7 +16,7 @@ def client(monkeypatch):
     )
     monkeypatch.setattr(auth, "database", database)
     monkeypatch.setattr(auth, "sessions", {})
-    yield TestClient(auth.app)
+    yield TestClient(app)
     database.close()
 
 
@@ -46,3 +47,15 @@ def test_signup_rejects_duplicate_username(client):
     assert client.post("/signup", json=credentials).status_code == 200
     duplicate = client.post("/signup", json=credentials)
     assert duplicate.status_code == 409
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "payload"),
+    [
+        ("/signup", {"username": "alice", "password": "secure-password", "password_confirm": "different"}),
+        ("/signup", {"username": "ab", "password": "secure-password", "password_confirm": "secure-password"}),
+        ("/login", {"username": "alice", "password": "short"}),
+    ],
+)
+def test_credentials_validation_is_preserved(client, endpoint, payload):
+    assert client.post(endpoint, json=payload).status_code == 422

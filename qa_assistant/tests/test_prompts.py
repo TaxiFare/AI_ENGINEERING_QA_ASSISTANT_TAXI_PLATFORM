@@ -1,6 +1,6 @@
 import pytest
 
-from src.prompts.prompts import (
+from backend.api.assistant_api.prompts.prompts import (
     code_analysis_prompt,
     free_conversation_prompt,
     test_explanation_prompt,

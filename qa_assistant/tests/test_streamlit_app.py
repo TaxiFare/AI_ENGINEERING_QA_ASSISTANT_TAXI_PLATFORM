@@ -9,7 +9,7 @@ import streamlit_ace
 from streamlit.testing.v1 import AppTest
 
 
-APP_PATH = str(Path(__file__).resolve().parents[1] / "src" / "app.py")
+APP_PATH = str(Path(__file__).resolve().parents[1] / "frontend" / "app.py")
 
 
 class Response:
@@ -24,6 +24,7 @@ class Response:
 
 @pytest.fixture
 def api(monkeypatch):
+    monkeypatch.setenv("DISPLAY_LEGACY_POC_FEATURES", "true")
     def code_editor(*, value, language, tab_size, height, auto_update, key):
         assert language == "python"
         assert tab_size == 4
@@ -65,6 +66,7 @@ def api(monkeypatch):
 
     mock = Mock(side_effect=respond)
     monkeypatch.setattr(requests, "post", mock)
+    monkeypatch.setattr(requests, "get", lambda url, headers, timeout: Response([]))
     return mock
 
 
@@ -87,6 +89,21 @@ def login(app):
     assert not app.exception
 
 
+@pytest.mark.parametrize(("model", "service", "timeout"), [
+    ("local-review", "assistant", 600),
+    ("groq-gpt-oss", "assistant", 120),
+    ("local-review", "auth", 120),
+])
+def test_local_model_gets_longer_assistant_timeout(monkeypatch, model, service, timeout):
+    from frontend.streamlit_ui import api as client
+
+    monkeypatch.setenv("LITELLM_MODEL", model)
+    post = Mock(return_value=Response({}))
+    monkeypatch.setattr(requests, "post", post)
+    client.api_post(client.API_URL if service == "assistant" else client.AUTH_URL, "/test", {})
+    assert post.call_args.kwargs["timeout"] == (5, timeout)
+
+
 def test_registration_and_login(api):
     app = AppTest.from_file(APP_PATH).run()
     app.text_input(key="signup_username").set_value("alice")
@@ -106,7 +123,7 @@ def test_registration_and_login(api):
     }
 
     login(app)
-    assert app.radio[0].value == "Code analysis"
+    assert app.radio[0].value == "Ticket review"
     assert app.session_state["username"] == "alice"
     button(app, "Sign out").click().run()
     assert not app.exception
@@ -188,6 +205,7 @@ def test_feature_input_persists_until_cleared(api, page, editor_key):
 def test_feature_inputs_are_independent(api):
     app = AppTest.from_file(APP_PATH).run()
     login(app)
+    app.radio[0].set_value("Code analysis").run()
     app.text_area(key="analysis_code").set_value("analysis input").run()
     app.radio[0].set_value("Test generation").run()
     app.text_area(key="/generate_test_code").set_value("generation input").run()
@@ -880,6 +898,7 @@ def test_history_reports_invalid_structured_result(api):
 def test_service_errors_and_expired_token_are_visible(api):
     app = AppTest.from_file(APP_PATH).run()
     login(app)
+    app.radio[0].set_value("Code analysis").run()
     api.side_effect = requests.ConnectionError("unavailable")
     app.text_area[0].set_value("x = 1")
     button(app, "Submit").click().run()

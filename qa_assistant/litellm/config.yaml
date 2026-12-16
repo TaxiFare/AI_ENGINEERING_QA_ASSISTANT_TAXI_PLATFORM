@@ -1,0 +1,57 @@
+# LiteLLM configuration for the QA assistant RAG infrastructure.
+
+model_list:
+  - model_name: groq-gpt-oss
+    litellm_params:
+      model: groq/openai/gpt-oss-20b
+      api_key: os.environ/GROQ_API_KEY
+      reasoning_effort: low
+
+  - model_name: groq-gpt-oss-120b
+    litellm_params:
+      model: groq/openai/gpt-oss-120b
+      api_key: os.environ/GROQ_API_KEY
+      reasoning_effort: low
+
+  - model_name: local-embeddings
+    litellm_params:
+      model: openai/BAAI/bge-small-en-v1.5
+      # The local TEI server has no authentication; the OpenAI client only
+      # needs a non-empty value.
+      api_key: "not-needed"
+      api_base: "http://tei-embeddings:80"
+      custom_llm_provider: openai
+      timeout: 60
+
+  - model_name: local-review
+    litellm_params:
+      model: openai/qwen3.5-4b-q4
+      api_base: http://local-llm:8080/v1
+      api_key: "not-needed"
+      timeout: 600
+
+litellm_settings:
+  cache: true
+  cache_params:
+    type: "redis"
+    url: "redis://redis:6379"
+    ttl: 1800
+    supported_call_types:
+      - completion
+      - chat_completion
+      - embedding
+      - acompletion
+      - aembedding
+  success_callback: ["langsmith"]
+  failure_callback: ["langsmith"]
+  callbacks: ["detect_prompt_injection"]
+  prompt_injection_params:
+    heuristics_check: true
+    vector_db_check: false
+
+# A fallback changes the answering model without any change on the client side.
+# LiteLLM reports it in the x-litellm-attempted-fallbacks response header, which
+# the assistant records in the qa_llm_fallbacks metric.
+router_settings:
+  fallbacks:
+    - "groq-gpt-oss": ["groq-gpt-oss-120b"]

@@ -1,3 +1,5 @@
+from conftest import patch_agent, patch_pipeline_history
+
 import json
 
 import pytest
@@ -6,7 +8,7 @@ from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, MessagesState, StateGraph
 
-from src.core.schemas import (
+from backend.api.assistant_api.core.schemas import (
     CodeAnalysisResult,
     FreeConversationResponse,
     GeneratedTestResult,
@@ -51,14 +53,13 @@ def api(monkeypatch):
     monkeypatch.setenv("GROQ_API_KEY", "test-key")
     monkeypatch.setenv("CHAT_MODEL", "groq:openai/gpt-oss-120b")
     monkeypatch.setenv("LANGSMITH_TRACING", "false")
-    from src.api.assistant import main
-    from src.memory.memory import builder
+    from backend.api.assistant_api import main
+    from backend.api.assistant_api.routes import common, full_pipeline
+    from backend.api.assistant_api.memory.memory import builder
 
-    monkeypatch.setattr(
-        main, "pipeline_history", builder.compile(checkpointer=InMemorySaver())
-    )
+    patch_pipeline_history(monkeypatch, builder.compile(checkpointer=InMemorySaver()))
     monkeypatch.setitem(
-        main.app.dependency_overrides, main.get_current_user, lambda: "alice"
+        main.app.dependency_overrides, common.get_current_user, lambda: "alice"
     )
     return main, TestClient(main.app)
 
@@ -67,7 +68,7 @@ def test_analyze_endpoint_returns_structured_output(api, monkeypatch):
     main, client = api
     analysis = CodeAnalysisResult(is_optimal=True, issues="none", improvements="none")
     agent = StubAgent(analysis)
-    monkeypatch.setattr(main, "analyze_agent", agent)
+    patch_agent(monkeypatch, "analyze_agent", agent)
 
     response = client.post(
         "/analyze",
@@ -90,9 +91,9 @@ def test_full_pipeline_stops_when_analysis_is_not_optimal(api, monkeypatch):
     )
     generation = StubAgent(GeneratedTestResult(test="def test_add(): pass"))
     explanation = StubAgent(ExplanationResult(explanation="Explanation"))
-    monkeypatch.setattr(main, "analyze_agent", StubAgent(analysis))
-    monkeypatch.setattr(main, "generate_agent", generation)
-    monkeypatch.setattr(main, "explain_agent", explanation)
+    patch_agent(monkeypatch, "analyze_agent", StubAgent(analysis))
+    patch_agent(monkeypatch, "generate_agent", generation)
+    patch_agent(monkeypatch, "explain_agent", explanation)
 
     response = client.post(
         "/full_pipeline",
@@ -111,9 +112,9 @@ def test_full_pipeline_continues_when_code_is_optimal(api, monkeypatch):
     test_code = "def test_add(): assert add(1, 2) == 3"
     generation = StubAgent(GeneratedTestResult(test=test_code))
     explanation = StubAgent(ExplanationResult(explanation="Checks addition."))
-    monkeypatch.setattr(main, "analyze_agent", StubAgent(analysis))
-    monkeypatch.setattr(main, "generate_agent", generation)
-    monkeypatch.setattr(main, "explain_agent", explanation)
+    patch_agent(monkeypatch, "analyze_agent", StubAgent(analysis))
+    patch_agent(monkeypatch, "generate_agent", generation)
+    patch_agent(monkeypatch, "explain_agent", explanation)
 
     response = client.post(
         "/full_pipeline",
@@ -131,8 +132,10 @@ def test_full_pipeline_continues_when_code_is_optimal(api, monkeypatch):
 
 
 def test_chat_and_history_are_scoped_by_user(api, monkeypatch):
+    from backend.api.assistant_api.routes import common
+
     main, client = api
-    monkeypatch.setattr(main, "chat_agent", StubChatAgent())
+    patch_agent(monkeypatch, "chat_agent", StubChatAgent())
 
     alice = client.post(
         "/chat",
@@ -142,7 +145,7 @@ def test_chat_and_history_are_scoped_by_user(api, monkeypatch):
     assert alice.json()["response"]["response"] == "Response to: Hello from Alice"
 
     monkeypatch.setitem(
-        main.app.dependency_overrides, main.get_current_user, lambda: "bob"
+        main.app.dependency_overrides, common.get_current_user, lambda: "bob"
     )
     bob = client.post(
         "/chat",
@@ -158,7 +161,7 @@ def test_chat_and_history_are_scoped_by_user(api, monkeypatch):
     )
 
     monkeypatch.setitem(
-        main.app.dependency_overrides, main.get_current_user, lambda: "alice"
+        main.app.dependency_overrides, common.get_current_user, lambda: "alice"
     )
     alice_history = client.post(
         "/history", json={"history_type": "chat", "session_id": "alice"}

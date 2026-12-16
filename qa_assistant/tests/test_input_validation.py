@@ -1,3 +1,5 @@
+from conftest import patch_agent, patch_pipeline_history
+
 from unittest.mock import Mock
 
 import pytest
@@ -10,15 +12,16 @@ def api(monkeypatch):
     monkeypatch.setenv("CHAT_MODEL", "groq:openai/gpt-oss-120b")
     monkeypatch.setenv("LANGSMITH_TRACING", "false")
 
-    from src.api.assistant import main
+    from backend.api.assistant_api import main
+    from backend.api.assistant_api.routes import common, full_pipeline
 
-    monkeypatch.setitem(main.app.dependency_overrides, main.get_current_user, lambda: "alice")
+    monkeypatch.setitem(main.app.dependency_overrides, common.get_current_user, lambda: "alice")
     agents = {
         name: Mock()
         for name in ("analyze_agent", "generate_agent", "explain_agent")
     }
     for name, agent in agents.items():
-        monkeypatch.setattr(main, name, agent)
+        patch_agent(monkeypatch, name, agent)
     return TestClient(main.app), agents
 
 
@@ -110,13 +113,14 @@ def test_pipeline_rejects_pytest_code_before_analysis(api, code):
 
 
 def test_pipeline_still_analyzes_application_function(api, monkeypatch):
-    from src.api.assistant import main
-    from src.core.schemas import CodeAnalysisResult
+    from backend.api.assistant_api import main
+    from backend.api.assistant_api.routes import common, full_pipeline
+    from backend.api.assistant_api.core.schemas import CodeAnalysisResult
 
     client, agents = api
     analysis = CodeAnalysisResult(is_optimal=False, issues="issue", improvements="fix")
     agents["analyze_agent"].invoke.return_value = {"structured_response": analysis}
-    monkeypatch.setattr(main, "record_pipeline", Mock())
+    monkeypatch.setattr(full_pipeline, "record_pipeline", Mock())
 
     response = client.post(
         "/full_pipeline",

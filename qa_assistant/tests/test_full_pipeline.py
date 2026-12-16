@@ -1,3 +1,5 @@
+from conftest import patch_agent, patch_pipeline_history
+
 from types import SimpleNamespace
 from uuid import uuid4
 from datetime import datetime, timezone
@@ -13,15 +15,14 @@ def test_full_pipeline_passes_formatted_messages_to_agents(monkeypatch, is_optim
     monkeypatch.setenv("CHAT_MODEL", "groq:openai/gpt-oss-120b")
     monkeypatch.setenv("LANGSMITH_TRACING", "false")
 
-    from src.api.assistant import main
-    from src.core.schemas import CodeAnalysisResult
-    from src.memory.memory import builder
+    from backend.api.assistant_api import main
+    from backend.api.assistant_api.routes import common, full_pipeline
+    from backend.api.assistant_api.core.schemas import CodeAnalysisResult
+    from backend.api.assistant_api.memory.memory import builder
 
     session_id = str(uuid4())
-    monkeypatch.setitem(main.app.dependency_overrides, main.get_current_user, lambda: session_id)
-    monkeypatch.setattr(
-        main, "pipeline_history", builder.compile(checkpointer=InMemorySaver())
-    )
+    monkeypatch.setitem(main.app.dependency_overrides, common.get_current_user, lambda: session_id)
+    patch_pipeline_history(monkeypatch, builder.compile(checkpointer=InMemorySaver()))
 
     class StubAgent:
         def __init__(self, response, expected_message, expected_thread):
@@ -54,9 +55,9 @@ def test_full_pipeline_passes_formatted_messages_to_agents(monkeypatch, is_optim
         "Test:\ndef test_add(): pass",
         f"explain:{session_id}",
     )
-    monkeypatch.setattr(main, "analyze_agent", analysis)
-    monkeypatch.setattr(main, "generate_agent", generation)
-    monkeypatch.setattr(main, "explain_agent", explanation)
+    patch_agent(monkeypatch, "analyze_agent", analysis)
+    patch_agent(monkeypatch, "generate_agent", generation)
+    patch_agent(monkeypatch, "explain_agent", explanation)
 
     client = TestClient(main.app)
     request = {"code": "def add(a, b): return a + b", "session_id": session_id}
@@ -89,7 +90,7 @@ def test_full_pipeline_passes_formatted_messages_to_agents(monkeypatch, is_optim
 
     other_session = str(uuid4())
     monkeypatch.setitem(
-        main.app.dependency_overrides, main.get_current_user, lambda: other_session
+        main.app.dependency_overrides, common.get_current_user, lambda: other_session
     )
     other_history = client.post(
         "/history", json={"history_type": "pipeline", "session_id": other_session}
@@ -104,9 +105,10 @@ def test_history_uses_matching_agent(monkeypatch, history_type):
     monkeypatch.setenv("CHAT_MODEL", "groq:openai/gpt-oss-120b")
     monkeypatch.setenv("LANGSMITH_TRACING", "false")
 
-    from src.api.assistant import main
+    from backend.api.assistant_api import main
+    from backend.api.assistant_api.routes import common, full_pipeline
 
-    monkeypatch.setitem(main.app.dependency_overrides, main.get_current_user, lambda: "alice")
+    monkeypatch.setitem(main.app.dependency_overrides, common.get_current_user, lambda: "alice")
 
     class StubAgent:
         def __init__(self, name):
@@ -118,7 +120,7 @@ def test_history_uses_matching_agent(monkeypatch, history_type):
             return SimpleNamespace(values={"messages": [message]})
 
     for kind in ("analyze", "generate", "explain", "chat"):
-        monkeypatch.setattr(main, f"{kind}_agent", StubAgent(kind))
+        patch_agent(monkeypatch, f"{kind}_agent", StubAgent(kind))
 
     response = TestClient(main.app).post(
         "/history", json={"history_type": history_type, "session_id": "alice"}

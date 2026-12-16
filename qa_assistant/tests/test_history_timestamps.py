@@ -1,3 +1,5 @@
+from conftest import patch_agent, patch_pipeline_history
+
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from uuid import uuid4
@@ -16,8 +18,9 @@ def history_client(monkeypatch):
     monkeypatch.setenv("GROQ_API_KEY", "test-key")
     monkeypatch.setenv("CHAT_MODEL", "groq:openai/gpt-oss-120b")
     monkeypatch.setenv("LANGSMITH_TRACING", "false")
-    from src.api.assistant import main
-    from src.core.schemas import (
+    from backend.api.assistant_api import main
+    from backend.api.assistant_api.routes import common, full_pipeline
+    from backend.api.assistant_api.core.schemas import (
         CodeAnalysisResult,
         GeneratedTestResult,
         TestExplanationResult,
@@ -52,10 +55,10 @@ def history_client(monkeypatch):
 
     for kind, response in responses.items():
         name = "generate_agent" if kind == "generate" else f"{kind}_agent"
-        monkeypatch.setattr(main, name, Agent(response))
+        patch_agent(monkeypatch, name, Agent(response))
     user = uuid4().hex
     monkeypatch.setitem(
-        main.app.dependency_overrides, main.get_current_user, lambda: user
+        main.app.dependency_overrides, common.get_current_user, lambda: user
     )
     return TestClient(main.app), user
 
@@ -100,11 +103,12 @@ def test_history_timestamps_survive_checkpoints(
 
 @pytest.mark.parametrize("is_optimal", [True, False])
 def test_pipeline_history_has_request_timestamp(history_client, is_optimal):
-    from src.api.assistant import main
-    from src.core.schemas import CodeAnalysisResult
+    from backend.api.assistant_api import main
+    from backend.api.assistant_api.routes import common, full_pipeline
+    from backend.api.assistant_api.core.schemas import CodeAnalysisResult
 
     client, user = history_client
-    main.analyze_agent.response = CodeAnalysisResult(
+    full_pipeline.analyze_agent.response = CodeAnalysisResult(
         is_optimal=is_optimal, issues="none", improvements="none"
     )
     before = datetime.now(timezone.utc)
@@ -161,11 +165,12 @@ def test_timestamp_is_preserved_by_real_agent(
     monkeypatch.setenv("CHAT_MODEL", "groq:openai/gpt-oss-120b")
     monkeypatch.setenv("LANGSMITH_TRACING", "false")
     from langchain_groq.chat_models import _convert_message_to_dict
-    from src.api.assistant import main
+    from backend.api.assistant_api import main
+    from backend.api.assistant_api.routes import common, full_pipeline
 
     user = uuid4().hex
     monkeypatch.setitem(
-        main.app.dependency_overrides, main.get_current_user, lambda: user
+        main.app.dependency_overrides, common.get_current_user, lambda: user
     )
     sent_messages = []
 

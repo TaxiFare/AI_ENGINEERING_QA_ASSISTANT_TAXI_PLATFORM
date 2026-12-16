@@ -4,8 +4,9 @@ WORKDIR /app
 
 RUN pip install --no-cache-dir uv
 
-COPY pyproject.toml uv.lock README.md ./
-COPY src ./src
+COPY pyproject.toml uv.lock README.QA_ASSISTANT.md ./
+COPY backend ./backend
+COPY frontend ./frontend
 COPY tests ./tests
 
 RUN uv sync

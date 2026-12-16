@@ -1,10 +1,10 @@
-from src.core.chains import (
+from backend.api.assistant_api.core.chains import (
     code_analysis_chain,
     unit_test_generation_chain,
     test_explanation_chain,
 )
-from src.agents.chat_agent import chat_agent
-from src.memory.memory import alice_config, bob_config, charlie_config
+from backend.api.assistant_api.agents.chat_agent import chat_agent
+from backend.api.assistant_api.memory.memory import alice_config, bob_config, charlie_config
 
 text = """python
 def add(a, b):

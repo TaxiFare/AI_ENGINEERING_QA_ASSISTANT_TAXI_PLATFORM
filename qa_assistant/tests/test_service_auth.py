@@ -11,17 +11,19 @@ def clients(monkeypatch):
     monkeypatch.setenv("GROQ_API_KEY", "test-key")
     monkeypatch.setenv("CHAT_MODEL", "groq:openai/gpt-oss-120b")
     monkeypatch.setenv("LANGSMITH_TRACING", "false")
-    from src.api.assistant import main
-    from src.api.authentification import auth
+    from backend.api.assistant_api import main
+    from backend.api.assistant_api.routes import common
+    from backend.api.authentication_api.routes import auth
+    from backend.api.authentication_api.main import app as auth_app
 
-    auth_client = TestClient(auth.app)
+    auth_client = TestClient(auth_app)
 
     def verify_request(url, headers, timeout, allow_redirects):
         assert url.endswith("/verify")
         assert allow_redirects is False
         return auth_client.get("/verify", headers=headers)
 
-    monkeypatch.setattr(main.requests, "get", verify_request)
+    monkeypatch.setattr(common.requests, "get", verify_request)
     return TestClient(main.app), auth_client
 
 
@@ -68,7 +70,7 @@ def test_all_assistant_endpoints_require_authentication(clients, endpoint):
 
 def test_auth_service_unavailable_is_reported(clients, monkeypatch):
     main, _ = clients
-    from src.api.assistant import main as assistant
+    from backend.api.assistant_api.routes import common as assistant
 
     def unavailable(*args, **kwargs):
         raise requests.ConnectionError("connection failed")
@@ -92,7 +94,7 @@ def test_auth_service_unavailable_is_reported(clients, monkeypatch):
 )
 def test_invalid_auth_service_response_is_reported(clients, monkeypatch, auth_response):
     main, _ = clients
-    from src.api.assistant import main as assistant
+    from backend.api.assistant_api.routes import common as assistant
 
     monkeypatch.setattr(assistant.requests, "get", lambda *args, **kwargs: auth_response)
     response = main.post(
@@ -105,11 +107,12 @@ def test_invalid_auth_service_response_is_reported(clients, monkeypatch, auth_re
 
 def test_expired_token_is_rejected(clients):
     _, client = clients
-    from src.api.authentification import auth
+    from backend.api.authentication_api.routes import auth
 
     username = f"u{uuid4().hex[:12]}"
     credentials = {"username": username, "password": "secure-password"}
     assert client.post("/signup", json={**credentials, "password_confirm": "secure-password"}).status_code == 200
     token = client.post("/login", json=credentials).json()["access_token"]
-    auth.sessions[token] = (username, auth.time.monotonic() - 1)
+    import time
+    auth.sessions[token] = (username, time.monotonic() - 1)
     assert client.get("/verify", headers={"Authorization": f"Bearer {token}"}).status_code == 401
