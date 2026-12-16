@@ -5,6 +5,7 @@ from typing import Protocol
 from backend.api.assistant_api.core.schemas import Assessment
 from backend.api.assistant_api.domain.models import (
     RetrievedPassage,
+    RelatedDoneTicket,
     Ticket,
     TicketAssessment,
     TicketFinding,
@@ -17,6 +18,7 @@ class Assessor(Protocol):
         ticket: Ticket,
         spec: list[RetrievedPassage],
         *,
+        related_tickets: list[RelatedDoneTicket] | None = None,
         bypass_cache: bool = False,
     ) -> Assessment: ...
 
