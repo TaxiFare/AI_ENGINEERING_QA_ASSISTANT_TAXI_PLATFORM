@@ -5,6 +5,9 @@ import uuid
 from collections.abc import Callable
 from pathlib import Path
 
+import requests
+from meilisearch.errors import MeilisearchError
+
 from backend.adapters.catalog.tickets import CatalogueError, CatalogueTicketSource
 from backend.api.assistant_api.core.sources import SourceError, SourceReader
 from backend.api.assistant_api.domain.models import (
@@ -12,6 +15,7 @@ from backend.api.assistant_api.domain.models import (
     CriterionResult,
     InspectedScope,
     Report,
+    RelatedDoneTicket,
     RetrievedPassage,
     Review,
     ReviewStatus,
@@ -20,6 +24,7 @@ from backend.api.assistant_api.domain.models import (
     TicketAssessment,
 )
 from backend.api.assistant_api.rag.hybrid import TEIError
+from backend.api.assistant_api.rag.index import IndexingError
 from backend.api.assistant_api.rag.models import (
     ChunkKind,
     LexicalFallbackRetriever,
@@ -85,11 +90,15 @@ class ReviewService:
         requested_by: str,
         issue_number: int | None = None,
         idempotency_key: str | None = None,
+        *,
+        ticket: Ticket | None = None,
     ) -> tuple[Review, bool]:
         """Run early processing once per idempotency key.
         A review interrupted before reaching a resting state is resumed when the
         same request is sent again.
         """
+        if ticket is not None and ticket.id != ticket_id:
+            raise ValueError("Ticket ID does not match review request")
         review, created = self._reviews.create(
             self._new_id(),
             ticket_id,
@@ -110,7 +119,7 @@ class ReviewService:
             )
 
         try:
-            status, reason, report = self._process(ticket_id, issue_number)
+            status, reason, report = self._process(ticket_id, issue_number, ticket)
         except Blocked as exc:
             status, reason = ReviewStatus.BLOCKED, str(exc)
             report = self._blocked_report(ticket_id, issue_number, reason)
@@ -127,12 +136,13 @@ class ReviewService:
         return self._reviews.get(review.id), created
 
     def _process(
-        self, ticket_id: str, issue_number: int | None
+        self, ticket_id: str, issue_number: int | None, ticket: Ticket | None = None
     ) -> tuple[ReviewStatus, str, Report]:
-        try:
-            ticket = self._tickets.get(ticket_id)
-        except CatalogueError as exc:
-            raise Blocked(f"The ticket catalogue cannot be read: {exc}") from exc
+        if ticket is None:
+            try:
+                ticket = self._tickets.get(ticket_id)
+            except CatalogueError as exc:
+                raise Blocked(f"The ticket catalogue cannot be read: {exc}") from exc
         if ticket is None:
             raise Blocked(
                 f"Ticket {ticket_id} is not in the ticket catalogue. Check the identifier, "
@@ -157,9 +167,11 @@ class ReviewService:
             for item in ticket.acceptance_criteria
         ]
         criteria = self._retrieve(ticket, criteria, notes)
+        related_tickets: list[RelatedDoneTicket] = []
         assessment = None
         if self._assessor is not None:
-            assessment = self._assess(ticket, criteria, spec_hash, notes)
+            related_tickets = self._related_done_tickets(ticket, notes)
+            assessment = self._assess(ticket, criteria, spec_hash, notes, related_tickets)
         questions = sum(1 for item in criteria if item.question)
         findings = len(assessment.findings) if assessment else 0
         count = sum(len(file.tests) for file in test_files)
@@ -186,6 +198,7 @@ class ReviewService:
             summary=summary,
             criteria=criteria,
             ticket_assessment=assessment,
+            related_done_tickets=related_tickets,
             citations=citations,
             scope=InspectedScope(
                 sut_revision=self._sut_revision, test_files=test_files
@@ -200,6 +213,7 @@ class ReviewService:
         criteria: list[CriterionResult],
         spec_hash: str,
         notes: list[str],
+        related_tickets: list[RelatedDoneTicket],
     ) -> TicketAssessment:
         assert self._assessor is not None
         spec: list[RetrievedPassage] = []
@@ -219,7 +233,9 @@ class ReviewService:
         if not spec and ticket.spec_sections:
             notes.append("No current specification passages were retrieved; comparison is incomplete.")
         try:
-            assessment = apply_assessment(self._assessor.assess(ticket, spec), ticket, spec)
+            assessment = apply_assessment(
+                self._assessor.assess(ticket, spec, related_tickets=related_tickets), ticket, spec
+            )
         except Exception as first_exc:
             logger.warning(
                 "review_assessment_failed attempt=1 error_type=%s",
@@ -228,7 +244,7 @@ class ReviewService:
             notes.append("The first model assessment attempt failed; a retry was performed.")
             try:
                 assessment = apply_assessment(
-                    self._assessor.assess(ticket, spec, bypass_cache=True),
+                    self._assessor.assess(ticket, spec, related_tickets=related_tickets, bypass_cache=True),
                     ticket,
                     spec,
                 )
@@ -243,6 +259,36 @@ class ReviewService:
             "human review is required."
         )
         return assessment
+
+    def _related_done_tickets(self, ticket: Ticket, notes: list[str]) -> list[RelatedDoneTicket]:
+        if self._retriever is None:
+            return []
+        from backend.api.assistant_api.rag.github_done import GITHUB_SOURCE
+
+        query = " ".join([ticket.title, ticket.story, *(criterion.text for criterion in ticket.acceptance_criteria)])
+        try:
+            passages = self._retriever.search(query, k=10, kind=ChunkKind.STORY)
+        except (TEIError, IndexingError, MeilisearchError, requests.RequestException, OSError, ValueError) as exc:
+            logger.warning("related_ticket_retrieval_failed error_type=%s", type(exc).__name__)
+            notes.append("Completed ticket retrieval is unavailable; no historical context was attached.")
+            return []
+        related = [
+            RelatedDoneTicket(
+                ticket_id=passage.chunk.ticket_id,
+                issue_url=passage.chunk.issue_url,
+                content_hash=passage.chunk.content_hash,
+                excerpt=passage.chunk.text[:EXCERPT_CHARS],
+                truncated=len(passage.chunk.text) > EXCERPT_CHARS,
+            )
+            for passage in passages
+            if passage.chunk.source.startswith(GITHUB_SOURCE)
+            and passage.chunk.ticket_id
+            and passage.chunk.issue_url
+            and passage.chunk.ticket_id != ticket.id
+        ][:3]
+        if related:
+            notes.append("Related completed tickets are historical context, not authoritative requirements.")
+        return related
 
     def _retrieve(
         self, ticket: Ticket, criteria: list[CriterionResult], notes: list[str]

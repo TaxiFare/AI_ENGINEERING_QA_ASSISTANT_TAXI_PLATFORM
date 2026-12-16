@@ -1,19 +1,24 @@
 import json
+from unittest.mock import Mock
 
 import httpx
 import pytest
 from langchain_openai import ChatOpenAI
 
+from backend.adapters.github.issues import GitHubIssue, GitHubIssueAdapter
 from backend.api.assistant_api.agents.ticket_review_agent import LLMAssessor
 from backend.api.assistant_api.core.config import Settings
 from backend.api.assistant_api.core.schemas import Assessment, Finding
 from backend.api.assistant_api.domain.models import (
     CoverageStatus,
     RetrievedPassage,
+    RelatedDoneTicket,
     ReviewStatus,
     Ticket,
 )
+from backend.api.assistant_api.rag.github_done import sync_done_issues
 from backend.api.assistant_api.rag.models import Chunk, ChunkKind, Passage
+from backend.api.assistant_api.store.database import Database
 from backend.api.assistant_api.store.documents import HeldOutDocument, content_hash
 from backend.api.assistant_api.workflow.factory import build_services
 from backend.api.assistant_api.workflow.service import SPEC_SOURCE
@@ -23,12 +28,14 @@ from test_rag_ingest import Setup
 class FakeAssessor:
     def __init__(self, findings=(), error=None):
         self.calls = []
+        self.related_calls = []
         self.cache_bypass = []
         self.findings = list(findings)
         self.error = error
 
-    def assess(self, ticket, spec, *, bypass_cache=False):
+    def assess(self, ticket, spec, *, related_tickets=None, bypass_cache=False):
         self.calls.append((ticket, spec))
+        self.related_calls.append(related_tickets)
         self.cache_bypass.append(bypass_cache)
         if self.error:
             raise self.error
@@ -74,13 +81,61 @@ def test_findings_are_cited_and_trigger_clarification(setup):
     assert all(c.status == CoverageStatus.UNCERTAIN for c in review.report.criteria)
 
 
+def test_review_uses_related_done_ticket_as_non_spec_context(setup):
+    issue = GitHubIssue.model_validate({
+        "id": "I_done", "number": 42, "title": "TX-99: Basket limits",
+        "body": (
+            "### Story\nAs a client I want a basket.\n"
+            "### Acceptance criteria\n- [ ] AC-99-1: A basket holds 5 items.\n"
+            "### Reference\n- [§1.1](https://example.test/spec)\n"
+        ),
+        "url": "https://example.test/issues/42", "state": "CLOSED",
+        "repository": {"nameWithOwner": "example/repo"},
+    })
+    adapter = Mock(spec=GitHubIssueAdapter)
+    adapter.get_done_project_issues.return_value = [issue]
+    sync_done_issues(setup.index, Database(setup.settings.database_path), adapter, "field")
+    assessor = FakeAssessor()
+
+    review = run_review(setup, assessor)
+
+    assert [item.ticket_id for item in assessor.related_calls[0]] == ["TX-99"]
+    assert review.report.related_done_tickets[0].issue_url == issue.url
+    assert all(item.kind == "spec" for item in assessor.calls[0][1])
+
+
+def test_review_uses_supplied_github_ticket_instead_of_catalogue(setup):
+    assessor = FakeAssessor()
+    services = build_services(setup.settings, retriever=setup.retriever, assessor=assessor)
+    ticket = Ticket(
+        id="TX-1",
+        title="GitHub issue title",
+        story="The GitHub issue story.",
+        module="",
+        priority="",
+        status="Backlog",
+        acceptance_criteria=[],
+        spec_sections=[],
+    )
+    review, _ = services.reviews.request_review("TX-1", "github-webhook", 42, "delivery", ticket=ticket)
+
+    assert review.report.title == "GitHub issue title"
+    assert assessor.calls[0][0] == ticket
+    assert review.issue_number == 42
+    repeated, created = services.reviews.request_review("TX-1", "github-webhook", 42, "delivery", ticket=ticket)
+    assert repeated.id == review.id and not created
+    assert len(assessor.calls) == 1
+    with pytest.raises(ValueError, match="does not match"):
+        services.reviews.request_review("TX-2", "github-webhook", ticket=ticket)
+
+
 def test_invalid_first_assessment_is_retried(setup):
     class RetryAssessor:
         def __init__(self):
             self.calls = 0
             self.cache_bypass = []
 
-        def assess(self, ticket, spec, *, bypass_cache=False):
+        def assess(self, ticket, spec, *, related_tickets=None, bypass_cache=False):
             self.calls += 1
             self.cache_bypass.append(bypass_cache)
             if self.calls == 1:
@@ -303,7 +358,11 @@ def test_structured_request_contains_ticket_and_spec_but_no_test_code(setup):
     model = ChatOpenAI(
         model="fake", base_url="http://local.invalid/v1", api_key="test", http_client=client
     )
-    result = LLMAssessor(model).assess(ticket, [passage])
+    related = RelatedDoneTicket(
+        ticket_id="TX-99", issue_url="https://example.test/issues/99",
+        content_hash="hash", excerpt="Prior basket requirement.",
+    )
+    result = LLMAssessor(model).assess(ticket, [passage], related_tickets=[related])
     assert result.findings[0].question == "Which condition?"
     assert seen[0]["response_format"]["type"] == "json_schema"
     assert [message["role"] for message in seen[0]["messages"]] == ["system", "user"]
@@ -312,6 +371,8 @@ def test_structured_request_contains_ticket_and_spec_but_no_test_code(setup):
     assert data["ticket"]["story"] == ticket.story
     assert len(data["ticket"]["acceptance_criteria"]) == 2
     assert data["spec"][0]["section"] == "1.1"
+    assert data["related_done_tickets"][0]["ticket_id"] == "TX-99"
+    assert "not authoritative" in seen[0]["messages"][0]["content"]
     assert "test_five_items" not in json.dumps(data)
 
 
