@@ -38,7 +38,7 @@ from backend.api.assistant_api.store.documents import (
 )
 from backend.api.assistant_api.store.reviews import ReviewStore
 from backend.api.assistant_api.workflow.ambiguity import clarification_question
-from backend.api.assistant_api.workflow.assessment import Assessor, apply_assessment
+from backend.api.assistant_api.workflow.assessment import AssessmentValidationError, Assessor, apply_assessment
 from backend.api.assistant_api.workflow.inventory import collect_tests
 from backend.api.assistant_api.workflow.spec import split_sections
 
@@ -237,21 +237,26 @@ class ReviewService:
                 self._assessor.assess(ticket, spec, related_tickets=related_tickets), ticket, spec
             )
         except Exception as first_exc:
+            validation_code = first_exc.code if isinstance(first_exc, AssessmentValidationError) else None
             logger.warning(
-                "review_assessment_failed attempt=1 error_type=%s",
-                type(first_exc).__name__,
+                "review_assessment_failed attempt=1 error_type=%s validation_code=%s",
+                type(first_exc).__name__, validation_code.value if validation_code else "unknown",
             )
             notes.append("The first model assessment attempt failed; a retry was performed.")
             try:
                 assessment = apply_assessment(
-                    self._assessor.assess(ticket, spec, related_tickets=related_tickets, bypass_cache=True),
+                    self._assessor.assess(
+                        ticket, spec, related_tickets=related_tickets, bypass_cache=True,
+                        validation_code=validation_code,
+                    ),
                     ticket,
                     spec,
                 )
             except Exception as retry_exc:
+                retry_code = retry_exc.code if isinstance(retry_exc, AssessmentValidationError) else None
                 logger.warning(
-                    "review_assessment_failed attempt=2 error_type=%s",
-                    type(retry_exc).__name__,
+                    "review_assessment_failed attempt=2 error_type=%s validation_code=%s",
+                    type(retry_exc).__name__, retry_code.value if retry_code else "unknown",
                 )
                 raise Blocked("Model assessment failed; see the service log.") from retry_exc
         notes.append(

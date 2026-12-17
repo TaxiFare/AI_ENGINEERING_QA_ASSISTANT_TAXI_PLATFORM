@@ -568,6 +568,12 @@ context is missing. Model errors block the review. Re-run `make ingest` after
 source changes. Rule-based ambiguity detection uses a short phrase list; an
 unflagged criterion is not necessarily clear.
 
+The model receives explicit zero-based specification passage indices. Invalid
+criterion or specification references are rejected rather than silently
+discarded; the worker retries once with a validation reason and bypasses the
+proxy cache. A second invalid response blocks the review. Both attempts can
+consume model tokens. Logs contain validation codes, not model output.
+
 For an exploratory local-model comparison of the actual live retrieval context
 and the complete specification, start Meilisearch and ingest the current data,
 start an OpenAI-compatible local server with `qwen3-14b-mlx`, and run
