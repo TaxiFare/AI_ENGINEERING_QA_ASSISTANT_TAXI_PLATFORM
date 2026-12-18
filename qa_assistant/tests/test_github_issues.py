@@ -1,5 +1,6 @@
 import json
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import jwt
@@ -139,6 +140,50 @@ def test_create_comment_uses_selected_issue(adapter, issue):
     client.get_repo.assert_called_once_with("example/repo")
     client.get_repo.return_value.get_issue.assert_called_once_with(42)
     client.get_repo.return_value.get_issue.return_value.create_comment.assert_called_once_with("Review result")
+
+
+def test_workflow_label_replaces_only_workflow_labels(adapter, issue):
+    instance, client, _ = adapter
+    repository = client.get_repo.return_value
+    github_issue = repository.get_issue.return_value
+    github_issue.get_labels.return_value = [
+        SimpleNamespace(name=name) for name in ("Not Started", "bug", "Answers Provided")
+    ]
+    instance.set_workflow_label(GitHubIssue.model_validate(issue), "Reviewing")
+    github_issue.add_to_labels.assert_called_once_with(repository.get_label.return_value)
+    assert {call.args[0] for call in github_issue.remove_from_labels.call_args_list} == {
+        "Not Started", "Answers Provided",
+    }
+
+
+def test_project_status_checks_membership_and_resolves_draft_option(adapter):
+    instance, client, _ = adapter
+    client.requester.graphql_query.side_effect = [
+        ({}, {"data": {
+            "item": {"__typename": "ProjectV2Item", "id": "item", "project": {"id": "project"},
+                     "content": {"id": "issue"}},
+            "field": {"__typename": "ProjectV2SingleSelectField", "id": "field", "project": {"id": "project"},
+                      "options": [{"name": "Draft", "id": "draft-option"}]},
+        }}),
+        ({}, {"data": {"updateProjectV2ItemFieldValue": {"projectV2Item": {"id": "item"}}}}),
+    ]
+    instance.set_project_status("item", "issue", "field", "Draft")
+    assert client.requester.graphql_query.call_args.args[1] == {
+        "projectId": "project", "itemId": "item", "fieldId": "field", "optionId": "draft-option",
+    }
+
+
+def test_project_status_rejects_mismatched_issue_without_mutation(adapter):
+    instance, client, _ = adapter
+    client.requester.graphql_query.return_value = ({}, {"data": {
+        "item": {"__typename": "ProjectV2Item", "id": "item", "project": {"id": "project"},
+                 "content": {"id": "other"}},
+        "field": {"__typename": "ProjectV2SingleSelectField", "id": "field", "project": {"id": "project"},
+                  "options": [{"name": "Draft", "id": "draft-option"}]},
+    }})
+    with pytest.raises(GitHubIssueError, match="invalid"):
+        instance.set_project_status("item", "issue", "field", "Draft")
+    assert client.requester.graphql_query.call_count == 1
 
 
 def test_comment_timeout_does_not_retry(adapter, issue):

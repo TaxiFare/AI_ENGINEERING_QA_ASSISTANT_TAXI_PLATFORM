@@ -230,8 +230,8 @@ query {
 In the organization's webhook settings, choose the Projects v2 item event,
 `application/json`, the same secret, and an HTTPS URL reachable by GitHub,
 such as `https://example.com/github/webhook`. Localhost alone is not reachable
-from GitHub. GitHub Apps require read access to the organization's Projects
-permission. See [GitHub's webhook event documentation](https://docs.github.com/en/webhooks/webhook-events-and-payloads#projects_v2_item).
+from GitHub. Automatic review status updates require organization **Projects:
+Read and write** permission. See [GitHub's webhook event documentation](https://docs.github.com/en/webhooks/webhook-events-and-payloads#projects_v2_item).
 
 For local development with Tailscale Funnel enabled on the tailnet, expose only
 the webhook path (Tailscale strips the mount path before proxying):
@@ -302,6 +302,36 @@ the delivery to the workflow SQLite database and responds without waiting for
 GitHub or the model. A background worker fetches and reviews the issue; the
 result is available with the other reviews. GitHub draft issues (`DraftIssue`)
 are not included.
+
+The GitHub App needs organization **Projects: Read and write** and repository
+**Issues: Read and write**. The project Status field must have a `Draft` option.
+The repository must have the workflow labels `Not Started`, `Reviewing`,
+`Needs Answers`, `Answers Provided`, `AI Approved`, `Review Error`,
+`Human Approved`, and `Test Cases Written`. Other issue labels are preserved.
+
+- A valid ticket gets `Reviewing` before review processing starts.
+- When a review contains model or rule-based questions, `Needs Answers` and
+  Project status `Draft` are applied after the review comment is posted.
+  Disabled, failed, or uncertain comments do not trigger this update.
+- A review without questions gets `AI Approved` without changing Project status.
+  AI approval does not replace human review.
+- A blocked or technically failed review gets `Review Error` and moves to `Draft`.
+
+The assistant sets `Draft` even if someone changes the status during review.
+Updates are persisted; an update is skipped if a newer review delivery for the
+issue exists. Label and status changes are separate requests, so failures can
+leave a partial update. Failed updates are logged and can be retried without
+re-running the model after correcting the cause:
+
+```bash
+docker compose exec -T assistant python -c \
+  'import sys; from backend.api.assistant_api.workflow.github_reviews import get_github_review_queue; print(get_github_review_queue().retry_update(sys.argv[1]))' \
+  '<delivery-id>'
+```
+
+Failures before `Reviewing` is set prevent the review from starting; redeliver
+the failed webhook after fixing the cause. Invalid ticket formats use the
+existing format-reminder flow and are not labelled as model reviews.
 
 ```bash
 docker compose up -d --build --no-deps assistant
@@ -413,7 +443,8 @@ that webhook.
    - **Setup URL:** leave empty; leave **Redirect on update** disabled.
    - **Webhook:** deselect **Active**. Leave the app webhook URL and secret
      empty; the existing organization webhook remains active.
-   - **Repository permissions:** set **Issues** to **Read and write**.
+   - **Repository permissions:** set **Issues** to **Read and write**. Set
+     organization **Projects** to **Read and write** for review status updates.
      **Metadata** remains at GitHub's required read-only setting. Leave
      other repository, organization, account, and enterprise permissions at
      **No access** unless needed for another purpose.
@@ -751,8 +782,9 @@ Rules the ingestion follows:
   for the simulated ticket catalogue and retrieval evaluation.
 - Ticket spec sections are stored for display but are not searchable.
 
-The configured GitHub App needs organization **Projects: Read-only** and
-repository **Issues: Read and write** permissions. Set
+For ingestion alone, the configured GitHub App needs organization **Projects:
+Read-only** and repository **Issues: Read and write** permissions. Automatic
+review status updates need **Projects: Read and write**. Set
 `GITHUB_PROJECT_STATUS_FIELD_ID` to the Project's Status field ID and enable
 `RAG_ENABLED`. On assistant startup, each matching status webhook, and hourly,
 the worker lists the Project's non-archived `Done` issues and synchronizes their

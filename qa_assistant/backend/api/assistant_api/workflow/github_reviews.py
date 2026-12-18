@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 from uuid import UUID
 
 import jwt
@@ -43,6 +44,15 @@ class GitHubCommentJob:
     issue_id: str
     delivery_id: str | None = None
     issue_number: int | None = None
+
+
+@dataclass(frozen=True)
+class GitHubUpdateJob:
+    delivery_id: str
+    item_id: str
+    issue_id: str
+    issue_number: int
+    label: Literal["Needs Answers", "AI Approved", "Review Error"]
 
 
 class GitHubDeliveryConflict(ValueError):
@@ -90,6 +100,10 @@ class GitHubReviewQueue:
             db.execute(
                 "UPDATE github_review_jobs SET state = 'pending', updated_at = ? "
                 "WHERE state = 'processing'",
+                (utc_now(),),
+            )
+            db.execute(
+                "UPDATE github_review_updates SET state = 'pending', updated_at = ? WHERE state = 'processing'",
                 (utc_now(),),
             )
             db.execute(
@@ -174,6 +188,7 @@ class GitHubReviewQueue:
         review_id: str | None = None,
         error_type: str | None = None,
         create_comment: bool = False,
+        update_label: Literal["AI Approved", "Review Error"] | None = None,
     ) -> None:
         if create_comment and (review_id is None or error_type is not None):
             raise ValueError("A successful review is required to queue a comment")
@@ -194,6 +209,61 @@ class GitHubReviewQueue:
                     "ON CONFLICT(review_id) DO NOTHING",
                     (review_id, delivery_id, now, now),
                 )
+            if update_label is not None:
+                db.execute(
+                    "INSERT INTO github_review_updates (delivery_id, label, state, updated_at) "
+                    "VALUES (?, ?, 'pending', ?) ON CONFLICT(delivery_id) DO UPDATE SET "
+                    "label = excluded.label, state = 'pending', error_type = NULL, updated_at = excluded.updated_at",
+                    (delivery_id, update_label, utc_now()),
+                )
+
+    def claim_update(self) -> GitHubUpdateJob | None:
+        with self._database.transaction(write=True) as db:
+            db.execute(
+                "UPDATE github_review_updates SET state = 'skipped', updated_at = ? "
+                "WHERE state = 'pending' AND EXISTS ("
+                "SELECT 1 FROM github_review_jobs old JOIN github_review_jobs newer ON newer.issue_id = old.issue_id "
+                "WHERE old.delivery_id = github_review_updates.delivery_id AND newer.rowid > old.rowid)",
+                (utc_now(),),
+            )
+            row = db.execute(
+                "SELECT u.delivery_id, j.item_id, j.issue_id, j.issue_number, u.label "
+                "FROM github_review_updates u JOIN github_review_jobs j ON j.delivery_id = u.delivery_id "
+                "WHERE u.state = 'pending' AND j.state IN ('completed', 'failed') ORDER BY j.rowid LIMIT 1"
+            ).fetchone()
+            if row is None:
+                return None
+            db.execute(
+                "UPDATE github_review_updates SET state = 'processing', updated_at = ? WHERE delivery_id = ?",
+                (utc_now(), row["delivery_id"]),
+            )
+            return GitHubUpdateJob(**dict(row))
+
+    def finish_update(self, delivery_id: str, error_type: str | None = None) -> None:
+        with self._database.transaction(write=True) as db:
+            changed = db.execute(
+                "UPDATE github_review_updates SET state = ?, error_type = ?, updated_at = ? "
+                "WHERE delivery_id = ? AND state = 'processing'",
+                ("failed" if error_type else "applied", error_type, utc_now(), delivery_id),
+            ).rowcount
+            if changed != 1:
+                raise ValueError("GitHub review update is no longer processing")
+
+    def retry_update(self, delivery_id: str) -> str:
+        delivery_id = str(UUID(delivery_id))
+        with self._database.transaction(write=True) as db:
+            row = db.execute(
+                "SELECT state FROM github_review_updates WHERE delivery_id = ?", (delivery_id,)
+            ).fetchone()
+            if row is None:
+                raise ValueError("GitHub review update was not found")
+            if row["state"] == "failed":
+                db.execute(
+                    "UPDATE github_review_updates SET state = 'pending', error_type = NULL, updated_at = ? "
+                    "WHERE delivery_id = ?", (utc_now(), delivery_id),
+                )
+                return "requeued"
+            return row["state"]
 
     def enqueue_comment(self, delivery_id: str) -> str:
         delivery_id = str(UUID(delivery_id))
@@ -286,6 +356,14 @@ class GitHubReviewQueue:
                 f"WHERE {column} = ? AND state = ?",
                 (state, comment_url, error_type, utc_now(), identifier, previous),
             ).rowcount
+            if changed == 1 and state == "posted" and review_id is not None:
+                db.execute(
+                    "INSERT INTO github_review_updates (delivery_id, label, state, updated_at) "
+                    "SELECT c.delivery_id, 'Needs Answers', 'pending', ? FROM github_review_comments c "
+                    "JOIN reviews r ON r.id = c.review_id "
+                    "WHERE c.review_id = ? AND r.status = ? ON CONFLICT(delivery_id) DO NOTHING",
+                    (utc_now(), review_id, ReviewStatus.AWAITING_CLARIFICATION),
+                )
             return changed == 1
 
 
@@ -330,17 +408,41 @@ def process_job(queue: GitHubReviewQueue, job: GitHubReviewJob, services_factory
     services = services_factory()
     if not services.settings.llm_review_enabled:
         raise GitHubReviewConfigurationError("GitHub reviews require LLM_REVIEW_ENABLED")
-    review, _ = services.reviews.request_review(
-        ticket.id,
-        "github-webhook",
-        issue_number,
-        job.delivery_id,
-        ticket=ticket,
-    )
+    adapter = GitHubIssueAdapter.from_env()
+    try:
+        issue = adapter.get_by_node_id(job.issue_id)
+        if issue.number != issue_number:
+            raise GitHubIssueError("GitHub issue number does not match the stored job")
+        adapter.set_workflow_label(issue, "Reviewing")
+    finally:
+        adapter.close()
+    try:
+        review, _ = services.reviews.request_review(
+            ticket.id, "github-webhook", issue_number, job.delivery_id, ticket=ticket,
+        )
+        if review is None:
+            raise ValueError("GitHub review could not be loaded")
+        if review.status not in {
+            ReviewStatus.AWAITING_ASSESSMENT, ReviewStatus.AWAITING_CLARIFICATION, ReviewStatus.BLOCKED,
+        }:
+            raise ValueError("GitHub review returned an unexpected status")
+        if review.status != ReviewStatus.BLOCKED and (
+            review.report is None or review.report.mode != "live" or review.report.ticket_assessment is None
+        ):
+            raise ValueError("GitHub review did not return a model assessment")
+    except (GitHubIssueError, ValueError, jwt.PyJWTError, OSError, requests.RequestException, MeilisearchError) as exc:
+        queue.finish(job.delivery_id, error_type=type(exc).__name__, update_label="Review Error")
+        logger.error("GitHub review failed delivery_id=%s error_type=%s", job.delivery_id, type(exc).__name__)
+        return
     queue.finish(
         job.delivery_id,
         review_id=review.id,
         create_comment=comments_enabled() and review.status != ReviewStatus.BLOCKED,
+        update_label=(
+            "Review Error" if review.status == ReviewStatus.BLOCKED
+            else "AI Approved" if review.status == ReviewStatus.AWAITING_ASSESSMENT
+            else None
+        ),
     )
     if review.status == ReviewStatus.BLOCKED:
         logger.warning("GitHub review blocked delivery_id=%s review_id=%s", job.delivery_id, review.id)
@@ -350,6 +452,22 @@ def process_job(queue: GitHubReviewQueue, job: GitHubReviewJob, services_factory
 
 def comments_enabled() -> bool:
     return os.getenv("GITHUB_REVIEW_COMMENT_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def process_update(queue: GitHubReviewQueue, job: GitHubUpdateJob) -> None:
+    adapter = GitHubIssueAdapter.from_env()
+    try:
+        issue = adapter.get_by_node_id(job.issue_id)
+        if issue.number != job.issue_number:
+            raise GitHubIssueError("GitHub issue number does not match the stored job")
+        adapter.set_workflow_label(issue, job.label)
+        if job.label != "AI Approved":
+            field_id = os.getenv("GITHUB_PROJECT_STATUS_FIELD_ID", "").strip()
+            adapter.set_project_status(job.item_id, job.issue_id, field_id, "Draft")
+        queue.finish_update(job.delivery_id)
+        logger.info("GitHub review update applied delivery_id=%s label=%r", job.delivery_id, job.label)
+    finally:
+        adapter.close()
 
 
 def process_comment(queue: GitHubReviewQueue, job: GitHubCommentJob, services: Services | None) -> None:
@@ -444,6 +562,17 @@ class GitHubReviewWorker:
                     if needs_recovery:
                         self._queue.recover()
                         needs_recovery = False
+                    update = self._queue.claim_update()
+                    if update is not None:
+                        try:
+                            process_update(self._queue, update)
+                        except (GitHubIssueError, ValueError, jwt.PyJWTError, OSError, requests.RequestException) as exc:
+                            self._queue.finish_update(update.delivery_id, error_type=type(exc).__name__)
+                            logger.error(
+                                "GitHub review update failed delivery_id=%s error_type=%s; retry after fixing the issue",
+                                update.delivery_id, type(exc).__name__,
+                            )
+                        continue
                     comment = self._queue.claim_comment() if comments_enabled() else None
                     if comment is not None:
                         try:
