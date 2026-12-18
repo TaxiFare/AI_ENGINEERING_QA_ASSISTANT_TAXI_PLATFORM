@@ -14,7 +14,7 @@ from backend.api.assistant_api.core.config import Settings
 from backend.api.assistant_api.core.schemas import Assessment
 from backend.api.assistant_api.domain.models import RelatedDoneTicket, RetrievedPassage, ReviewStatus, Ticket
 from backend.api.assistant_api.store.documents import content_hash
-from backend.api.assistant_api.workflow.assessment import Assessor, apply_assessment
+from backend.api.assistant_api.workflow.assessment import AssessmentValidationCode, Assessor, apply_assessment
 from backend.api.assistant_api.workflow.factory import build_reader, build_services
 from backend.api.assistant_api.workflow.service import SPEC_SOURCE
 
@@ -30,6 +30,7 @@ class ContextCapture:
         *,
         related_tickets: list[RelatedDoneTicket] | None = None,
         bypass_cache: bool = False,
+        validation_code: AssessmentValidationCode | None = None,
     ) -> Assessment:
         self.spec = spec
         return Assessment(summary="Context captured for evaluation.", findings=[])

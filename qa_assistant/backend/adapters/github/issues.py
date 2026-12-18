@@ -1,4 +1,4 @@
-"""Read and comment on GitHub issues as a GitHub App installation."""
+"""Read and update GitHub issues as a GitHub App installation."""
 
 import os
 from typing import Literal
@@ -58,6 +58,33 @@ query ProjectItems($id: ID!, $fieldName: String!, $cursor: String) {
   }
 }
 """
+
+PROJECT_ITEM_STATUS_QUERY = """
+query ProjectItemStatus($itemId: ID!, $fieldId: ID!) {
+  item: node(id: $itemId) {
+    __typename
+    ... on ProjectV2Item { id project { id } content { ... on Issue { id } } }
+  }
+  field: node(id: $fieldId) {
+    __typename
+    ... on ProjectV2SingleSelectField { id project { id } options { id name } }
+  }
+}
+"""
+
+UPDATE_PROJECT_STATUS = """
+mutation UpdateProjectStatus($projectId: ID!, $itemId: ID!, $fieldId: ID!, $optionId: String!) {
+  updateProjectV2ItemFieldValue(input: {
+    projectId: $projectId, itemId: $itemId, fieldId: $fieldId,
+    value: { singleSelectOptionId: $optionId }
+  }) { projectV2Item { id } }
+}
+"""
+
+WORKFLOW_LABELS = frozenset({
+    "Not Started", "Reviewing", "Needs Answers", "Answers Provided",
+    "AI Approved", "Review Error", "Human Approved", "Test Cases Written",
+})
 
 
 class GitHubIssueError(Exception):
@@ -220,6 +247,52 @@ class GitHubIssueAdapter:
             raise GitHubIssueError(
                 "GitHub comment request failed; check whether it was posted before retrying"
             ) from exc
+
+    def set_workflow_label(self, issue: GitHubIssue, label: str) -> None:
+        if label not in WORKFLOW_LABELS:
+            raise ValueError("Invalid GitHub workflow label")
+        try:
+            repository = self._github.get_repo(issue.repository.name_with_owner)
+            target = repository.get_label(label)
+            github_issue = repository.get_issue(issue.number)
+            existing = {item.name for item in github_issue.get_labels()}
+            if label not in existing:
+                github_issue.add_to_labels(target)
+            for old_label in sorted((existing & WORKFLOW_LABELS) - {label}):
+                github_issue.remove_from_labels(old_label)
+        except GithubException as exc:
+            raise GitHubIssueError(f"GitHub API returned HTTP {exc.status} when updating labels") from exc
+        except (requests.RequestException, ValueError) as exc:
+            raise GitHubIssueError("GitHub workflow label update failed") from exc
+
+    def set_project_status(self, item_id: str, issue_id: str, field_id: str, status: str) -> None:
+        if not all(value.strip() for value in (item_id, issue_id, field_id, status)):
+            raise ValueError("Project item, issue, field and status are required")
+        data = self._query(PROJECT_ITEM_STATUS_QUERY, {"itemId": item_id, "fieldId": field_id})
+        item, field = data.get("item"), data.get("field")
+        if (
+            not isinstance(item, dict) or item.get("__typename") != "ProjectV2Item"
+            or item.get("id") != item_id
+            or not isinstance(item.get("project"), dict)
+            or not isinstance(item.get("content"), dict)
+            or item["content"].get("id") != issue_id
+            or not isinstance(field, dict) or field.get("__typename") != "ProjectV2SingleSelectField"
+            or field.get("id") != field_id or not isinstance(field.get("project"), dict)
+            or field["project"].get("id") != item["project"].get("id")
+            or not isinstance(item["project"].get("id"), str) or not item["project"]["id"]
+            or not isinstance(field.get("options"), list)
+        ):
+            raise GitHubIssueError("GitHub project item or status field is invalid")
+        options = [option for option in field["options"] if isinstance(option, dict) and option.get("name") == status]
+        if len(options) != 1 or not isinstance(options[0].get("id"), str) or not options[0]["id"]:
+            raise GitHubIssueError(f"GitHub project status option {status!r} is unavailable")
+        result = self._query(UPDATE_PROJECT_STATUS, {
+            "projectId": item["project"]["id"], "itemId": item_id,
+            "fieldId": field_id, "optionId": options[0]["id"],
+        })
+        mutation = result.get("updateProjectV2ItemFieldValue")
+        if not isinstance(mutation, dict) or not isinstance(mutation.get("projectV2Item"), dict) or mutation["projectV2Item"].get("id") != item_id:
+            raise GitHubIssueError("GitHub project status update response is invalid")
 
 
 def fetch_issue(node_id: str) -> GitHubIssue:

@@ -197,7 +197,10 @@ def test_signed_transition_is_processed_once_after_redelivery(client, edit, monk
     monkeypatch.setattr("backend.api.assistant_api.routes.github_webhook.get_github_review_queue", lambda: queue)
     services = Mock()
     services.settings.llm_review_enabled = True
-    services.reviews.request_review.return_value = (Mock(id="review-1", status=ReviewStatus.AWAITING_ASSESSMENT), True)
+    services.reviews.request_review.return_value = (
+        Mock(id="review-1", status=ReviewStatus.AWAITING_ASSESSMENT,
+             report=Mock(mode="live", ticket_assessment=Mock())), True
+    )
     monkeypatch.setattr("backend.api.assistant_api.routes.workflow_dependencies.get_services", lambda: services)
     github_adapter.get_by_node_id.return_value.title = "TX-101: Example"
     github_adapter.get_by_node_id.return_value.body = (
@@ -224,7 +227,8 @@ def test_signed_transition_is_processed_once_after_redelivery(client, edit, monk
     finally:
         worker.stop()
     assert send(client, edit, delivery=delivery).status_code == 200
-    github_adapter.get_by_node_id.assert_called_once_with("I_issue")
+    assert github_adapter.get_by_node_id.call_count >= 2
+    assert all(call.args == ("I_issue",) for call in github_adapter.get_by_node_id.call_args_list)
     services.reviews.request_review.assert_called_once()
     assert services.reviews.request_review.call_args.kwargs["ticket"].story == "Story"
 

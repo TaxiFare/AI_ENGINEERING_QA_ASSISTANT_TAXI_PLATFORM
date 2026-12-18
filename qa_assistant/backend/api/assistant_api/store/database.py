@@ -53,6 +53,13 @@ CREATE TABLE IF NOT EXISTS github_format_comments (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS github_review_updates (
+    delivery_id TEXT PRIMARY KEY REFERENCES github_review_jobs (delivery_id),
+    label TEXT NOT NULL CHECK (label IN ('Needs Answers', 'AI Approved', 'Review Error')),
+    state TEXT NOT NULL CHECK (state IN ('pending', 'processing', 'applied', 'failed', 'skipped')),
+    error_type TEXT,
+    updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS github_done_sync (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     requested INTEGER NOT NULL,

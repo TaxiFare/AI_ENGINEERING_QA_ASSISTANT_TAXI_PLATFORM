@@ -24,6 +24,7 @@ from backend.api.assistant_api.workflow.github_reviews import (
     GitHubReviewWorker,
     process_comment,
     process_job,
+    process_update,
 )
 
 DELIVERY = "c225a068-1f54-44c8-9d8b-1e4dc5102248"
@@ -57,8 +58,11 @@ def database(tmp_path):
 
 
 @pytest.fixture
-def queue(tmp_path, database, monkeypatch):
+def queue(tmp_path, database, monkeypatch, issue):
     monkeypatch.setenv("GITHUB_REVIEW_COMMENT_ENABLED", "false")
+    adapter = Mock(spec=GitHubIssueAdapter)
+    adapter.get_by_node_id.return_value = issue
+    monkeypatch.setattr(GitHubIssueAdapter, "from_env", Mock(return_value=adapter))
     return GitHubReviewQueue(database, tmp_path / "workflow.sqlite3")
 
 
@@ -205,7 +209,138 @@ def test_comment_timeout_is_uncertain_and_never_automatically_retried(queue, dat
     queue.recover()
     assert queue.enqueue_comment(DELIVERY) == "uncertain"
     assert queue.claim_comment() is None
+    assert queue.claim_update() is None
     adapter.create_comment.assert_called_once()
+
+
+def test_questions_update_only_after_comment_is_posted(queue, stored_review, issue, monkeypatch):
+    queue.enqueue(DELIVERY, "PVTI_1", "I_123")
+    assert queue.claim() is not None
+    queue.save_ticket(DELIVERY, issue_to_ticket(issue), issue.number)
+    queue.finish(DELIVERY, review_id=stored_review.id, create_comment=True)
+    comment = queue.claim_comment()
+    assert comment is not None
+    adapter = GitHubIssueAdapter.from_env()
+    adapter.create_comment.return_value = "https://example.test/comment"
+    services = Mock()
+    services.review_store.get.return_value = stored_review
+    monkeypatch.setenv("GITHUB_PROJECT_STATUS_FIELD_ID", "field")
+
+    assert queue.claim_update() is None
+    process_comment(queue, comment, services)
+    update = queue.claim_update()
+    assert update is not None and update.label == "Needs Answers"
+    process_update(queue, update)
+    adapter.set_workflow_label.assert_called_once_with(issue, "Needs Answers")
+    adapter.set_project_status.assert_called_once_with("PVTI_1", "I_123", "field", "Draft")
+    assert queue.retry_update(DELIVERY) == "applied"
+
+
+@pytest.mark.parametrize(
+    ("status", "label", "draft"),
+    [(ReviewStatus.AWAITING_ASSESSMENT, "AI Approved", False),
+     (ReviewStatus.BLOCKED, "Review Error", True)],
+)
+def test_review_outcomes_set_workflow_label(queue, issue, monkeypatch, status, label, draft):
+    monkeypatch.setattr("backend.api.assistant_api.workflow.github_reviews.fetch_issue", Mock(return_value=issue))
+    monkeypatch.setenv("GITHUB_PROJECT_STATUS_FIELD_ID", "field")
+    services = Mock()
+    services.settings.llm_review_enabled = True
+    services.reviews.request_review.return_value = (
+        Mock(id="review-1", status=status, report=Mock(mode="live", ticket_assessment=Mock())), True
+    )
+    adapter = GitHubIssueAdapter.from_env()
+    queue.enqueue(DELIVERY, "PVTI_1", "I_123")
+    job = queue.claim()
+    assert job is not None
+    process_job(queue, job, lambda: services)
+    adapter.set_workflow_label.assert_called_once_with(issue, "Reviewing")
+    update = queue.claim_update()
+    assert update is not None and update.label == label
+    process_update(queue, update)
+    assert adapter.set_workflow_label.call_args.args == (issue, label)
+    if draft:
+        adapter.set_project_status.assert_called_once_with("PVTI_1", "I_123", "field", "Draft")
+    else:
+        adapter.set_project_status.assert_not_called()
+
+
+def test_failed_update_can_retry_without_repeating_review(queue, issue, monkeypatch):
+    monkeypatch.setattr("backend.api.assistant_api.workflow.github_reviews.fetch_issue", Mock(return_value=issue))
+    monkeypatch.setenv("GITHUB_PROJECT_STATUS_FIELD_ID", "field")
+    services = Mock()
+    services.settings.llm_review_enabled = True
+    services.reviews.request_review.return_value = (Mock(id="review-1", status=ReviewStatus.BLOCKED), True)
+    queue.enqueue(DELIVERY, "PVTI_1", "I_123")
+    job = queue.claim()
+    assert job is not None
+    process_job(queue, job, lambda: services)
+    update = queue.claim_update()
+    assert update is not None
+    adapter = GitHubIssueAdapter.from_env()
+    adapter.set_project_status.side_effect = GitHubIssueError("permission denied")
+    with pytest.raises(GitHubIssueError):
+        process_update(queue, update)
+    queue.finish_update(DELIVERY, error_type="GitHubIssueError")
+    assert queue.retry_update(DELIVERY) == "requeued"
+    update = queue.claim_update()
+    assert update is not None
+    adapter.set_project_status.side_effect = None
+    process_update(queue, update)
+    services.reviews.request_review.assert_called_once()
+
+
+def test_review_failure_queues_review_error(queue, issue, monkeypatch):
+    monkeypatch.setattr("backend.api.assistant_api.workflow.github_reviews.fetch_issue", Mock(return_value=issue))
+    services = Mock()
+    services.settings.llm_review_enabled = True
+    services.reviews.request_review.side_effect = ValueError("failed")
+    queue.enqueue(DELIVERY, "PVTI_1", "I_123")
+    job = queue.claim()
+    assert job is not None
+    process_job(queue, job, lambda: services)
+    update = queue.claim_update()
+    assert update is not None and update.label == "Review Error"
+    assert queue.claim_comment() is None
+
+
+def test_questions_do_not_update_when_comments_are_disabled(queue, issue, stored_review, monkeypatch):
+    monkeypatch.setattr("backend.api.assistant_api.workflow.github_reviews.fetch_issue", Mock(return_value=issue))
+    services = Mock()
+    services.settings.llm_review_enabled = True
+    services.reviews.request_review.return_value = (stored_review, True)
+    queue.enqueue(DELIVERY, "PVTI_1", "I_123")
+    job = queue.claim()
+    assert job is not None
+    process_job(queue, job, lambda: services)
+    assert queue.claim_comment() is None
+    assert queue.claim_update() is None
+    GitHubIssueAdapter.from_env().set_workflow_label.assert_called_once_with(issue, "Reviewing")
+
+
+def test_review_does_not_run_if_reviewing_label_fails(queue, issue, monkeypatch):
+    monkeypatch.setattr("backend.api.assistant_api.workflow.github_reviews.fetch_issue", Mock(return_value=issue))
+    adapter = GitHubIssueAdapter.from_env()
+    adapter.set_workflow_label.side_effect = GitHubIssueError("permission denied")
+    services = Mock()
+    services.settings.llm_review_enabled = True
+    queue.enqueue(DELIVERY, "PVTI_1", "I_123")
+    job = queue.claim()
+    assert job is not None
+    with pytest.raises(GitHubIssueError):
+        process_job(queue, job, lambda: services)
+    services.reviews.request_review.assert_not_called()
+
+
+def test_recovered_old_update_is_skipped_when_newer_delivery_exists(queue):
+    queue.enqueue(DELIVERY, "PVTI_1", "I_123")
+    assert queue.claim() is not None
+    queue.finish(DELIVERY, error_type="Error", update_label="Review Error")
+    assert queue.claim_update() is not None
+    queue.recover()
+    queue.enqueue("6a3635c0-2199-4bf8-80db-7f6fb1d00001", "PVTI_1", "I_123")
+    assert queue.claim_update() is None
+    assert queue.retry_update(DELIVERY) == "skipped"
 
 
 def test_comment_recovery_only_retries_before_post_started(queue, database, stored_review):
@@ -236,6 +371,7 @@ def test_comment_is_not_sent_to_different_issue_number(queue, database, stored_r
 
 def test_worker_posts_comment_after_review_when_enabled(queue, database, stored_review, issue, monkeypatch):
     monkeypatch.setenv("GITHUB_REVIEW_COMMENT_ENABLED", "true")
+    monkeypatch.setenv("GITHUB_PROJECT_STATUS_FIELD_ID", "field")
     monkeypatch.setattr("backend.api.assistant_api.workflow.github_reviews.fetch_issue", Mock(return_value=issue))
     adapter = Mock(spec=GitHubIssueAdapter)
     adapter.get_by_node_id.return_value = issue
@@ -253,7 +389,7 @@ def test_worker_posts_comment_after_review_when_enabled(queue, database, stored_
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             row = comment_state(database, stored_review.id)
-            if row is not None and row["state"] == "posted":
+            if row is not None and row["state"] == "posted" and adapter.set_project_status.called:
                 break
             time.sleep(0.05)
         else:
@@ -262,6 +398,8 @@ def test_worker_posts_comment_after_review_when_enabled(queue, database, stored_
         worker.stop()
     assert queue.enqueue(DELIVERY, "PVTI_1", "I_123") == "completed"
     adapter.create_comment.assert_called_once()
+    assert [call.args[1] for call in adapter.set_workflow_label.call_args_list] == ["Reviewing", "Needs Answers"]
+    adapter.set_project_status.assert_called_once_with("PVTI_1", "I_123", "field", "Draft")
     services.reviews.request_review.assert_called_once()
 
 
@@ -440,7 +578,10 @@ def test_processing_uses_issue_snapshot(queue, issue, monkeypatch):
     monkeypatch.setattr("backend.api.assistant_api.workflow.github_reviews.fetch_issue", fetch)
     services = Mock()
     services.settings.llm_review_enabled = True
-    services.reviews.request_review.return_value = (Mock(id="review-1", status=ReviewStatus.AWAITING_ASSESSMENT), True)
+    services.reviews.request_review.return_value = (
+        Mock(id="review-1", status=ReviewStatus.AWAITING_ASSESSMENT,
+             report=Mock(mode="live", ticket_assessment=Mock())), True
+    )
     queue.enqueue(DELIVERY, "PVTI_1", "I_123")
     job = queue.claim()
     assert job is not None
@@ -457,7 +598,10 @@ def test_recovered_job_uses_saved_snapshot_without_fetch(queue, issue, monkeypat
     monkeypatch.setattr("backend.api.assistant_api.workflow.github_reviews.fetch_issue", fetch)
     services = Mock()
     services.settings.llm_review_enabled = True
-    services.reviews.request_review.return_value = (Mock(id="review-1", status=ReviewStatus.AWAITING_ASSESSMENT), False)
+    services.reviews.request_review.return_value = (
+        Mock(id="review-1", status=ReviewStatus.AWAITING_ASSESSMENT,
+             report=Mock(mode="live", ticket_assessment=Mock())), False
+    )
     queue.enqueue(DELIVERY, "PVTI_1", "I_123")
     assert queue.claim() is not None
     queue.save_ticket(DELIVERY, issue_to_ticket(issue), issue.number)
@@ -640,7 +784,10 @@ def test_worker_recovers_and_processes_pending_job(queue, issue, monkeypatch):
     monkeypatch.setattr("backend.api.assistant_api.workflow.github_reviews.fetch_issue", Mock(return_value=issue))
     services = Mock()
     services.settings.llm_review_enabled = True
-    services.reviews.request_review.return_value = (Mock(id="review-1", status=ReviewStatus.AWAITING_ASSESSMENT), True)
+    services.reviews.request_review.return_value = (
+        Mock(id="review-1", status=ReviewStatus.AWAITING_ASSESSMENT,
+             report=Mock(mode="live", ticket_assessment=Mock())), True
+    )
     monkeypatch.setattr("backend.api.assistant_api.routes.workflow_dependencies.get_services", lambda: services)
     queue.enqueue(DELIVERY, "PVTI_1", "I_123")
     assert queue.claim() is not None
@@ -669,7 +816,8 @@ def test_workers_do_not_process_same_delivery_concurrently(queue, issue, monkeyp
     def review(*args, **kwargs):
         entered.set()
         assert release.wait(5)
-        return Mock(id="review-1", status=ReviewStatus.AWAITING_ASSESSMENT), True
+        return Mock(id="review-1", status=ReviewStatus.AWAITING_ASSESSMENT,
+                    report=Mock(mode="live", ticket_assessment=Mock())), True
 
     services.reviews.request_review.side_effect = review
     monkeypatch.setattr("backend.api.assistant_api.routes.workflow_dependencies.get_services", lambda: services)
